@@ -214,15 +214,13 @@ struct KeepAliveWidget: Widget {
     private func activityActions(_ context: ActivityViewContext<KeepAliveActivityAttributes>) -> some View {
         if !context.isStale, context.state.work == .location || context.state.work == .route {
             if context.state.work == .location {
-                HStack(spacing: 4) {
-                    ForEach(LocationNudgeDirection.allCases, id: \.self) { direction in
-                        Button(intent: NudgeLocationIntent(direction, activityID: context.activityID)) {
-                            Image(systemName: direction.symbol)
-                        }
-                        .buttonStyle(.bordered)
-                        .tint(stikDebugBlue)
-                        .accessibilityLabel(Text(String(localized: direction.title)))
+                LocationDirectionPad(buttonWidth: 36) { direction in
+                    Button(intent: NudgeLocationIntent(direction, activityID: context.activityID)) {
+                        Text(direction.abbreviation)
+                            .font(.caption.weight(.semibold))
                     }
+                    .buttonStyle(.bordered)
+                    .tint(stikDebugBlue)
                 }
             }
             if context.state.work == .route, context.state.routeProgress != 1 {

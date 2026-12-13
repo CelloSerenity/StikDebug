@@ -1,7 +1,8 @@
 import AppIntents
 import Foundation
+import SwiftUI
 
-enum LocationNudgeDirection: String, AppEnum, CaseIterable {
+enum LocationNudgeDirection: String, AppEnum {
     case north, west, east, south
 
     static let typeDisplayRepresentation: TypeDisplayRepresentation = "Direction"
@@ -9,14 +10,7 @@ enum LocationNudgeDirection: String, AppEnum, CaseIterable {
         .north: "North", .west: "West", .east: "East", .south: "South"
     ]
 
-    var symbol: String {
-        switch self {
-        case .north: return "arrow.up"
-        case .west: return "arrow.left"
-        case .east: return "arrow.right"
-        case .south: return "arrow.down"
-        }
-    }
+    var abbreviation: String { rawValue.prefix(1).uppercased() }
 
     var title: LocalizedStringResource {
         switch self {
@@ -34,6 +28,31 @@ enum LocationNudgeDirection: String, AppEnum, CaseIterable {
         case .east: return .pi / 2
         case .south: return .pi
         }
+    }
+}
+
+struct LocationDirectionPad<DirectionButton: View>: View {
+    let buttonWidth: CGFloat
+    @ViewBuilder let button: (LocationNudgeDirection) -> DirectionButton
+
+    var body: some View {
+        VStack(spacing: 2) {
+            cell(.north)
+            HStack(spacing: 2) {
+                cell(.west)
+                Color.clear.frame(width: buttonWidth, height: 1)
+                    .accessibilityHidden(true)
+                cell(.east)
+            }
+            .environment(\.layoutDirection, .leftToRight)
+            cell(.south)
+        }
+    }
+
+    private func cell(_ direction: LocationNudgeDirection) -> some View {
+        button(direction)
+            .frame(width: buttonWidth)
+            .accessibilityLabel(Text(String(localized: direction.title)))
     }
 }
 

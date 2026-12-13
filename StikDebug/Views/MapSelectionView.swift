@@ -1710,17 +1710,15 @@ struct LocationSimulationView: View {
         }
 
         if simulationSession.canNudge {
-            HStack(spacing: 8) {
-                ForEach(LocationNudgeDirection.allCases, id: \.self) { direction in
-                    Button {
-                        Task { await nudgeLocation(direction) }
-                    } label: {
-                        Image(systemName: direction.symbol)
-                            .frame(minWidth: 24, minHeight: 24)
-                    }
-                    .buttonStyle(.bordered)
-                    .accessibilityLabel(Text(String(localized: direction.title)))
+            LocationDirectionPad(buttonWidth: 44) { direction in
+                Button {
+                    Task { await nudgeLocation(direction) }
+                } label: {
+                    Text(direction.abbreviation)
+                        .fontWeight(.semibold)
+                        .frame(minWidth: 20, minHeight: 28)
                 }
+                .buttonStyle(.bordered)
             }
             .disabled(isBusy || simulationSession.isNudging)
         }
