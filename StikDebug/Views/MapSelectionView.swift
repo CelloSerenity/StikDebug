@@ -1709,6 +1709,22 @@ struct LocationSimulationView: View {
                 .foregroundStyle(.secondary)
         }
 
+        if simulationSession.canNudge {
+            HStack(spacing: 8) {
+                ForEach(LocationNudgeDirection.allCases, id: \.self) { direction in
+                    Button {
+                        Task { await nudgeLocation(direction) }
+                    } label: {
+                        Image(systemName: direction.symbol)
+                            .frame(minWidth: 24, minHeight: 24)
+                    }
+                    .buttonStyle(.bordered)
+                    .accessibilityLabel(Text(String(localized: direction.title)))
+                }
+            }
+            .disabled(isBusy || simulationSession.isNudging)
+        }
+
         HStack(spacing: 12) {
             Button("Stop", action: clear)
                 .buttonStyle(.bordered)
@@ -1717,7 +1733,7 @@ struct LocationSimulationView: View {
 
             Button("Simulate Location", action: simulate)
                 .buttonStyle(.borderedProminent)
-                .disabled(coordinate == nil || !pairingExists || isBusy || isLoadingRoute)
+                .disabled(coordinate == nil || !pairingExists || isBusy || isLoadingRoute || simulationSession.isNudging)
 
             resetSelectionButton
 
@@ -1806,7 +1822,7 @@ struct LocationSimulationView: View {
     }
 
     private func simulate() {
-        guard pairingExists, let coord = coordinate, !isBusy else { return }
+        guard pairingExists, let coord = coordinate, !isBusy, !simulationSession.isNudging else { return }
         runLocationCommand(
             errorTitle: "Simulation Failed",
             errorMessage: { code in
@@ -1910,10 +1926,22 @@ struct LocationSimulationView: View {
 
     private func startResendLoop(with coordinate: CLLocationCoordinate2D) {
         simulatedCoordinate = coordinate
-        LocationSimulationSession.shared.startResending(at: coordinate) {
-            LocationSimulationCommandQueue.shared.async {
-                _ = locationUpdateCode(for: coordinate)
-            }
+        simulationSession.startResending(at: coordinate) { position in
+            locationUpdateCode(for: position)
+        }
+    }
+
+    @MainActor
+    private func nudgeLocation(_ direction: LocationNudgeDirection) async {
+        do {
+            guard let position = try await simulationSession.nudge(direction) else { return }
+            simulatedCoordinate = position
+            coordinate = position
+            searchText = coordinateName(position)
+        } catch {
+            alertTitle = "Location Simulation Failed"
+            alertMessage = error.localizedDescription
+            showAlert = true
         }
     }
 

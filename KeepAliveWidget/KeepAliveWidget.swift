@@ -213,6 +213,18 @@ struct KeepAliveWidget: Widget {
     @ViewBuilder
     private func activityActions(_ context: ActivityViewContext<KeepAliveActivityAttributes>) -> some View {
         if !context.isStale, context.state.work == .location || context.state.work == .route {
+            if context.state.work == .location {
+                HStack(spacing: 4) {
+                    ForEach(LocationNudgeDirection.allCases, id: \.self) { direction in
+                        Button(intent: NudgeLocationIntent(direction, activityID: context.activityID)) {
+                            Image(systemName: direction.symbol)
+                        }
+                        .buttonStyle(.bordered)
+                        .tint(stikDebugBlue)
+                        .accessibilityLabel(Text(String(localized: direction.title)))
+                    }
+                }
+            }
             if context.state.work == .route, context.state.routeProgress != 1 {
                 let paused = context.state.isPaused == true
                 Button(intent: KeepAliveControlIntent(paused ? .resume : .pause, activityID: context.activityID)) {

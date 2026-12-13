@@ -230,15 +230,13 @@ struct MainTabView: View {
                             latitude: coordinate.latitude,
                             longitude: coordinate.longitude
                         )
-                    ) {
-                        LocationSimulationCommandQueue.shared.async {
-                            _ = simulate_location(
-                                DeviceConnectionContext.targetIPAddress,
-                                coordinate.latitude,
-                                coordinate.longitude,
-                                pairingFile.path
-                            )
-                        }
+                    ) { position in
+                        simulate_location(
+                            DeviceConnectionContext.targetIPAddress,
+                            position.latitude,
+                            position.longitude,
+                            pairingFile.path
+                        )
                     }
                     LogManager.shared.addInfoLog(
                         String(format: "Simulated location from URL: %.6f, %.6f", coordinate.latitude, coordinate.longitude)

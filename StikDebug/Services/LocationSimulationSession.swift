@@ -9,9 +9,13 @@ final class LocationSimulationSession: ObservableObject {
     @Published private(set) var coordinate: CLLocationCoordinate2D?
     @Published private(set) var routeCoordinates: [CLLocationCoordinate2D]?
     @Published private(set) var hasReachedRouteDestination = false
+    @Published private(set) var canNudge = false
+    @Published private(set) var isNudging = false
     private(set) var routeTravelMode: RouteTravelMode = .driving
     private(set) var routeSegmentSpeeds: [CLLocationSpeed]?
     private var resendTimer: Timer?
+    private var fixedLocationID: UUID?
+    private var fixedLocationUpdate: ((CLLocationCoordinate2D) -> Int32)?
     private var routeID: UUID?
     private var resumeRoute: CheckedContinuation<Bool, Never>?
     private var isPaused = false
@@ -38,9 +42,16 @@ final class LocationSimulationSession: ObservableObject {
         }
     }
 
-    func startResending(at coordinate: CLLocationCoordinate2D, _ operation: @escaping () -> Void) {
+    func startResending(at coordinate: CLLocationCoordinate2D, _ operation: @escaping (CLLocationCoordinate2D) -> Int32) {
+        pauseResending()
         start(at: coordinate, work: .location)
-        repeatLocationUpdate(operation)
+        fixedLocationID = UUID()
+        fixedLocationUpdate = operation
+        canNudge = true
+        repeatLocationUpdate { [weak self] in
+            guard let self, !self.isNudging, let coordinate = self.coordinate else { return }
+            LocationSimulationCommandQueue.shared.async { _ = operation(coordinate) }
+        }
     }
 
     func holdRouteDestination(at coordinate: CLLocationCoordinate2D, _ operation: @escaping () -> Void) {
@@ -94,6 +105,47 @@ final class LocationSimulationSession: ObservableObject {
     func pauseResending() {
         resendTimer?.invalidate()
         resendTimer = nil
+        fixedLocationID = nil
+        fixedLocationUpdate = nil
+        canNudge = false
+        isNudging = false
+    }
+
+    @MainActor
+    @discardableResult
+    func nudge(_ direction: LocationNudgeDirection, activityID: String? = nil) async throws -> CLLocationCoordinate2D? {
+        guard let id = fixedLocationID, let operation = fixedLocationUpdate,
+              let coordinate, !isNudging, activityID == nil || activity?.id == activityID else { return nil }
+        let destination = Self.nudgedCoordinate(from: coordinate, bearing: direction.bearing)
+        isNudging = true
+        let code = await withCheckedContinuation { continuation in
+            LocationSimulationCommandQueue.shared.async {
+                continuation.resume(returning: operation(destination))
+            }
+        }
+        guard fixedLocationID == id else { return nil }
+        isNudging = false
+        guard code == 0 else {
+            throw NSError(domain: "StikDebug", code: Int(code), userInfo: [
+                NSLocalizedDescriptionKey: String(localized: "Could not move the simulated location (error \(code)).")
+            ])
+        }
+        self.coordinate = destination
+        return destination
+    }
+
+    private static func nudgedCoordinate(from coordinate: CLLocationCoordinate2D, bearing: Double) -> CLLocationCoordinate2D {
+        let radiansPerDegree = Double.pi / 180
+        let latitude = coordinate.latitude * radiansPerDegree
+        let longitude = coordinate.longitude * radiansPerDegree
+        let step = 10.0 / 6_371_000
+        let latitudeSine = sin(latitude) * cos(step) + cos(latitude) * sin(step) * cos(bearing)
+        let newLatitude = asin(min(1, max(-1, latitudeSine)))
+        let newLongitude = longitude + atan2(sin(bearing) * sin(step) * cos(latitude),
+                                             cos(step) - sin(latitude) * sin(newLatitude))
+        let degrees = newLongitude / radiansPerDegree
+        let wrappedLongitude = (degrees + 540).truncatingRemainder(dividingBy: 360) - 180
+        return CLLocationCoordinate2D(latitude: newLatitude / radiansPerDegree, longitude: wrappedLongitude)
     }
 
     @MainActor
