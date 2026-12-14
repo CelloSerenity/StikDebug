@@ -10,6 +10,7 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/binary"
+	"encoding/json"
 	"encoding/pem"
 	"fmt"
 	"io"
@@ -96,27 +97,29 @@ func issue(name string, usage x509.ExtKeyUsage, ca *identity) (*identity, error)
 }
 
 var mu sync.Mutex
-var config openvpn.ServerConfig
 var profile string
 var server *openvpn.Server
 var device *reflector
 
-func configure() error {
+type serverIdentity struct {
+	CA, Cert, Key []byte
+	Profile       string
+}
+
+func configure() (serverIdentity, error) {
 	ca, err := issue("StikDebug Local CA", 0, nil)
 	if err != nil {
-		return err
+		return serverIdentity{}, err
 	}
 	host, err := issue("StikDebug", x509.ExtKeyUsageServerAuth, ca)
 	if err != nil {
-		return err
+		return serverIdentity{}, err
 	}
 	phone, err := issue("Phone", x509.ExtKeyUsageClientAuth, ca)
 	if err != nil {
-		return err
+		return serverIdentity{}, err
 	}
-	config = openvpn.ServerConfig{CA: ca.cert, Cert: host.cert, Key: host.key,
-		ListenIP: "127.0.0.1", ListenPort: 51820, Pool: "10.7.0.0/24"}
-	profile = fmt.Sprintf(`client
+	clientProfile := fmt.Sprintf(`client
 dev tun
 proto udp
 remote 127.0.0.1 51820
@@ -132,23 +135,39 @@ verify-x509-name StikDebug name
 <key>
 %s</key>
 `, ca.cert, phone.cert, phone.key)
-	return nil
+	return serverIdentity{CA: ca.cert, Cert: host.cert, Key: host.key, Profile: clientProfile}, nil
+}
+
+//export StikGenerateIdentity
+func StikGenerateIdentity() *C.char {
+	identity, err := configure()
+	if err != nil {
+		return C.CString(err.Error())
+	}
+	data, err := json.Marshal(identity)
+	if err != nil {
+		return C.CString(err.Error())
+	}
+	return C.CString(string(data))
 }
 
 //export StikStart
-func StikStart() *C.char {
+func StikStart(savedIdentity *C.char) *C.char {
 	mu.Lock()
 	defer mu.Unlock()
 	if server != nil {
 		return C.CString(profile)
 	}
-	if profile == "" {
-		if err := configure(); err != nil {
-			return C.CString(err.Error())
-		}
+	var identity serverIdentity
+	if err := json.Unmarshal([]byte(C.GoString(savedIdentity)), &identity); err != nil {
+		return C.CString("Could not read the saved OpenVPN credentials")
 	}
-	device = &reflector{queue: make(chan []byte, 256), done: make(chan struct{})}
-	config.Device = device
+	if identity.Profile == "" {
+		return C.CString("The saved OpenVPN profile is missing")
+	}
+	newDevice := &reflector{queue: make(chan []byte, 256), done: make(chan struct{})}
+	config := openvpn.ServerConfig{CA: identity.CA, Cert: identity.Cert, Key: identity.Key,
+		ListenIP: "127.0.0.1", ListenPort: 51820, Pool: "10.7.0.0/24", Device: newDevice}
 	s, err := openvpn.NewServer(config)
 	if err != nil {
 		return C.CString(err.Error())
@@ -158,6 +177,8 @@ func StikStart() *C.char {
 		return C.CString(err.Error())
 	}
 	server = s
+	profile = identity.Profile
+	device = newDevice
 	return C.CString(profile)
 }
 
