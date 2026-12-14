@@ -1,0 +1,5 @@
+module StikLoopbackCore {
+    header "StikLoopbackCore.h"
+    link framework "Security"
+    export *
+}

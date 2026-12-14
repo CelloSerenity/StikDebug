@@ -155,7 +155,7 @@ struct SettingsView: View {
                 }
 
                 Section("Debugging") {
-                    #if DEBUG && canImport(StikLoopback)
+                    #if DEBUG && canImport(StikLoopbackCore)
                     NavigationLink("OpenVPN Loopback") {
                         OpenVPNProbeView()
                     }

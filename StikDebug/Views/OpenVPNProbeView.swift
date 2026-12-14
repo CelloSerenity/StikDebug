@@ -1,11 +1,5 @@
-#if DEBUG && canImport(StikLoopback)
-import StikLoopback
+#if DEBUG && canImport(StikLoopbackCore)
 import SwiftUI
-
-private func readResult(_ value: UnsafeMutablePointer<CChar>) -> String {
-    defer { free(value) }
-    return String(cString: value)
-}
 
 struct OpenVPNProbeView: View {
     @ObservedObject private var server = OpenVPNProbeServer.shared
@@ -29,7 +23,7 @@ struct OpenVPNProbeView: View {
                     Button("Start Server") { server.start() }
                 }
             } footer: {
-                Text("Import the profile in OpenVPN Connect once, then use it whenever you start the server. Keep the profile private. Disconnect other VPNs and stop EMProxy first.")
+                Text("Import this profile in OpenVPN Connect once, even if you imported a profile from an earlier StikDebug build. Keep the profile private. Disconnect other VPNs and stop EMProxy first.")
             }
 
             if server.profile != nil {
@@ -38,7 +32,12 @@ struct OpenVPNProbeView: View {
                         checking = true
                         result = ""
                         Task {
-                            result = await Task.detached { readResult(StikCheck()) }.value
+                            do {
+                                try await Task.detached { try OpenVPNLoopbackServer.testRoundTrip() }.value
+                                result = String(localized: "Verified round trip through 10.7.0.1")
+                            } catch {
+                                result = error.localizedDescription
+                            }
                             checking = false
                         }
                     }
@@ -67,25 +66,19 @@ private final class OpenVPNProbeServer: ObservableObject {
 
     @Published private(set) var status = "Stopped"
     @Published private(set) var profile: URL?
+    private var listener: OpenVPNLoopbackServer?
 
     private init() {}
 
     func start() {
-        guard profile == nil else { return }
+        guard listener == nil else { return }
         do {
             let identity = try savedIdentity()
-            let contents = identity.withCString { readResult(StikStart(UnsafeMutablePointer(mutating: $0))) }
-            guard contents.hasPrefix("client\n") else {
-                status = contents
-                return
-            }
+            let contents = try OpenVPNLoopbackServer.profile(identity: identity)
+            let listener = try OpenVPNLoopbackServer(identity: identity)
             let url = FileManager.default.temporaryDirectory.appendingPathComponent("StikLoopback.ovpn")
-            do {
-                try Data(contents.utf8).write(to: url, options: [.atomic, .completeFileProtection])
-            } catch {
-                StikStop()
-                throw error
-            }
+            try Data(contents.utf8).write(to: url, options: [.atomic, .completeFileProtection])
+            self.listener = listener
             profile = url
             BackgroundAudioManager.shared.requestStart()
             BackgroundLocationManager.shared.requestStart()
@@ -97,7 +90,8 @@ private final class OpenVPNProbeServer: ObservableObject {
 
     func stop() {
         guard let profile else { return }
-        StikStop()
+        listener?.stop()
+        listener = nil
         try? FileManager.default.removeItem(at: profile)
         self.profile = nil
         status = "Stopped"
@@ -106,21 +100,18 @@ private final class OpenVPNProbeServer: ObservableObject {
     }
 
     func refreshStatus() {
-        guard profile != nil else { return }
-        status = readResult(StikStatus())
+        guard let listener else { return }
+        status = String(localized: "Packets reflected: \(listener.reflectedPackets)")
     }
 
     private func savedIdentity() throws -> String {
         let directory = try FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask,
                                                     appropriateFor: nil, create: true)
-        let url = directory.appendingPathComponent("OpenVPNLoopbackIdentity.json")
+        let url = directory.appendingPathComponent("StikLoopbackIdentity.json")
         do {
             return try String(contentsOf: url, encoding: .utf8)
         } catch CocoaError.fileReadNoSuchFile {
-            let identity = readResult(StikGenerateIdentity())
-            guard identity.hasPrefix("{") else {
-                throw NSError(domain: "StikDebug", code: 1, userInfo: [NSLocalizedDescriptionKey: identity])
-            }
+            let identity = try OpenVPNLoopbackServer.generateIdentity()
             try Data(identity.utf8).write(to: url, options: [.atomic, .completeFileProtection])
             return identity
         }

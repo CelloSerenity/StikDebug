@@ -34,12 +34,12 @@ jobs:
         with:
           xcode-version: '27.1'
 
-      - uses: actions/setup-go@v6
-        with:
-          go-version: '1.27.x'
-          cache: false
+      - name: Configure Rust for iOS
+        run: rustup toolchain install 1.100.0 --profile minimal --target aarch64-apple-ios
 
       - name: Build local OpenVPN server
+        env:
+          RUSTUP_TOOLCHAIN: '1.100.0'
         run: bash Loopback/build.sh
 
       - name: 3. Compile Project Archive
@@ -61,7 +61,7 @@ jobs:
       - name: 4. Package .app into .ipa
         run: |
           cp -R build/StikDebug.xcarchive/Products/Applications/StikDebug.app .
-          LC_ALL=C grep -aFq 'Verified round trip through 10.7.0.1' StikDebug.app/StikDebug*
+          LC_ALL=C grep -aFq 'Unexpected loopback client' StikDebug.app/StikDebug
           mkdir -p Payload
           cp -R StikDebug.app Payload/
           zip -r StikDebug.ipa Payload

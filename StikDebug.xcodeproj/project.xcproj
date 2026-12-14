@@ -24,6 +24,7 @@
   ],
   "files": [
     { "path": "StikDebug/Localizable.xcstrings", "target-membership": [ "StikDebug/resources" ] },
+    { "path": "LoopbackFramework/Sources/LoopbackServer/OpenVPNLoopbackServer.swift", "target-membership": [ "StikDebug/compile-sources" ] },
     { "path": "StikDebug/Support/KeepAliveActivityAttributes.swift", "target-membership": [ "KeepAliveWidget/compile-sources" ] },
     { "path": "StikDebug/Support/KeepAliveControlIntent.swift", "target-membership": [ "KeepAliveWidget/compile-sources" ] },
     {
