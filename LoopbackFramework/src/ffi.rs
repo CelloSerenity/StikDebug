@@ -32,6 +32,20 @@ pub unsafe extern "C" fn stik_loopback_start(
         })
         .and_then(|identity| LoopbackServer::start(&identity, port));
 
+    unsafe { start_result(result, error) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn stik_loopback_start_shared(
+    error: *mut *mut c_char,
+) -> *mut LoopbackServer {
+    unsafe { start_result(LoopbackServer::start_shared(), error) }
+}
+
+unsafe fn start_result(
+    result: std::io::Result<LoopbackServer>,
+    error: *mut *mut c_char,
+) -> *mut LoopbackServer {
     match result {
         Ok(server) => {
             if !error.is_null() {

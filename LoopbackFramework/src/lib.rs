@@ -98,21 +98,48 @@ pub struct LoopbackServer {
 
 impl LoopbackServer {
     pub fn start(identity: &Identity, port: u16) -> io::Result<Self> {
+        Self::start_with_certificates(
+            &identity.ca,
+            &identity.server_cert,
+            &identity.server_key,
+            &identity.client_cert,
+            port,
+        )
+    }
+
+    /// Runs the local reflector for the publicly distributed StikLoopback profile.
+    pub fn start_shared() -> io::Result<Self> {
+        Self::start_with_certificates(
+            include_bytes!("shared/ca.der"),
+            include_bytes!("shared/server.der"),
+            include_bytes!("shared/server-key.pk8"),
+            include_bytes!("shared/client.der"),
+            DEFAULT_PORT,
+        )
+    }
+
+    fn start_with_certificates(
+        ca: &[u8],
+        server_cert: &[u8],
+        server_key: &[u8],
+        client_cert: &[u8],
+        port: u16,
+    ) -> io::Result<Self> {
         let mut roots = RootCertStore::new();
         roots
-            .add_der(identity.ca.clone())
+            .add_der(ca.to_vec())
             .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "Invalid loopback CA"))?;
-        let key = BoxedEcdsaPrivateKey::from_pkcs8_der(&identity.server_key).map_err(|_| {
+        let key = BoxedEcdsaPrivateKey::from_pkcs8_der(server_key).map_err(|_| {
             io::Error::new(io::ErrorKind::InvalidData, "Invalid loopback server key")
         })?;
         let tls = Config::builder()
             .versions(ProtocolVersion::TLSv1_2, ProtocolVersion::TLSv1_2)
             .rng(Arc::new(OsRng))
-            .identity(vec![identity.server_cert.clone()], SigningKey::Ecdsa(key))
+            .identity(vec![server_cert.to_vec()], SigningKey::Ecdsa(key))
             .client_auth(ClientAuth::new(roots, true))
             .build();
 
-        let client_cert = identity.client_cert.clone();
+        let client_cert = client_cert.to_vec();
         let on_auth = Arc::new(move |auth: &pktkit::ovpn::AuthInfo| {
             if auth.peer_certificates.first() != Some(&client_cert) {
                 return Err(io::Error::new(

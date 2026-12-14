@@ -62,6 +62,7 @@ jobs:
         run: |
           cp -R build/StikDebug.xcarchive/Products/Applications/StikDebug.app .
           LC_ALL=C grep -aFq 'Unexpected loopback client' StikDebug.app/StikDebug
+          cmp StikLoopback.ovpn StikDebug.app/StikLoopback.ovpn
           mkdir -p Payload
           cp -R StikDebug.app Payload/
           zip -r StikDebug.ipa Payload

@@ -36,10 +36,20 @@ public final class OpenVPNLoopbackServer {
         return profile
     }
 
-    public init(identity: String, port: UInt16 = defaultPort) throws {
+    public convenience init(identity: String, port: UInt16 = defaultPort) throws {
         guard port != 0 else { throw ServerError.startFailed("Choose a nonzero OpenVPN port.") }
+        try self.init { failure in
+            identity.withCString { stik_loopback_start($0, port, failure) }
+        }
+    }
+
+    public convenience init() throws {
+        try self.init { stik_loopback_start_shared($0) }
+    }
+
+    private init(start: (UnsafeMutablePointer<UnsafeMutablePointer<CChar>?>) -> OpaquePointer?) throws {
         var failure: UnsafeMutablePointer<CChar>?
-        guard let handle = identity.withCString({ stik_loopback_start($0, port, &failure) }) else {
+        guard let handle = start(&failure) else {
             throw ServerError.startFailed(Self.copyString(failure) ?? "Could not start OpenVPN loopback.")
         }
         self.handle = handle
