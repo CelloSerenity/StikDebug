@@ -155,6 +155,11 @@ struct SettingsView: View {
                 }
 
                 Section("Debugging") {
+                    #if DEBUG
+                    NavigationLink("OpenVPN Loopback Probe") {
+                        OpenVPNProbeView()
+                    }
+                    #endif
                     Toggle(isOn: $mallocDebug) {
                         VStack(alignment: .leading, spacing: 2) {
                             Text("Malloc Debugging")
