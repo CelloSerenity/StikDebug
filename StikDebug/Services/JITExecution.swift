@@ -20,6 +20,9 @@ enum JITExecution {
         let failure: Error?
         do {
             let configuration = try waitForDevice()
+            if (try? JITEnableContext.shared.developerDiskImage(for: configuration))?.isAppleTV == true {
+                keepAlive.prepareForAppleTV()
+            }
             let script = scriptData.map { (data: $0, name: scriptName ?? bundleID ?? "Script") }
                 ?? bundleID.flatMap { ScriptStore.preferredScript(for: $0) }
             let callback: DebugAppCallback? = if ProcessInfo.processInfo.hasTXM, let script {

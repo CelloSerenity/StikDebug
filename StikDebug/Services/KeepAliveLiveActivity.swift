@@ -14,6 +14,7 @@ enum KeepAliveLiveActivity {
         private var handoffAlertPending = false
         fileprivate var firstBackgroundAlertPending = false
         private var isInBackground = false
+        fileprivate var presentsWhileActive = false
         var id: String? { activity?.id }
 
         fileprivate init(content: ActivityContent<KeepAliveActivityAttributes.ContentState>) {
@@ -31,6 +32,10 @@ enum KeepAliveLiveActivity {
         }
 
         @objc private func present(_ notification: Notification) {
+            presentIfNeeded()
+        }
+
+        fileprivate func presentIfNeeded() {
             guard activity == nil, KeepAliveLiveActivity.isEnabled else { return }
             // ActivityKit requires the app to request the activity before entering the background.
             do {
@@ -43,6 +48,12 @@ enum KeepAliveLiveActivity {
         @objc private func dismiss(_ notification: Notification) {
             isInBackground = false
             handoffAlertPending = false
+            if presentsWhileActive {
+                if UIApplication.shared.applicationState == .active {
+                    presentIfNeeded()
+                }
+                return
+            }
             guard let activity else { return }
             self.activity = nil
             Task { await activity.end(nil, dismissalPolicy: .immediate) }
@@ -119,6 +130,14 @@ enum KeepAliveLiveActivity {
 
     static func requestFirstBackgroundAlert(_ session: Session?) {
         session?.firstBackgroundAlertPending = true
+    }
+
+    static func presentWhileActive(_ session: Session?) {
+        guard let session else { return }
+        session.presentsWhileActive = true
+        if UIApplication.shared.applicationState == .active {
+            session.presentIfNeeded()
+        }
     }
 
     static func start(_ work: Work, detail: String? = nil, routeProgress: Double? = nil,

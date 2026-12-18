@@ -19,9 +19,18 @@ final class DebugKeepAliveLease {
     private var scriptName: String?
     private weak var scriptModel: RunJSViewModel?
     private var stopRequested = false
+    private var isAppleTVTarget = false
 
     init(usesBackgroundRuntime: Bool = true) {
         if usesBackgroundRuntime { activate() }
+    }
+
+    func prepareForAppleTV() {
+        runOnMain {
+            self.isAppleTVTarget = true
+            self.activate()
+            KeepAliveLiveActivity.presentWhileActive(self.activity)
+        }
     }
 
     func complete(error: Error? = nil) -> (KeepAliveLiveActivity.Work, Task<Void, Never>?) {
@@ -96,7 +105,9 @@ final class DebugKeepAliveLease {
 
     func scriptDidFinish(succeeded: Bool, output: String?, attachUnconfirmed: Bool) {
         runOnMain {
-            self.stopKeepAliveWorkers()
+            if !self.isAppleTVTarget {
+                self.stopKeepAliveWorkers()
+            }
             self.unregisterScript()
             if self.stopRequested {
                 self.scriptCompletion = .scriptStopped
@@ -136,6 +147,7 @@ final class DebugKeepAliveLease {
 
     private func activate() {
         runOnMain {
+            guard !self.isKeepingAlive else { return }
             self.isKeepingAlive = true
             self.usesLiveActivityAudio = KeepAliveMethod.current == .liveActivities
             if self.usesLiveActivityAudio {
