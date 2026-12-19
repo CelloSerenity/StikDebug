@@ -12,17 +12,15 @@ enum JITExecution {
         pid: Int? = nil,
         scriptData: Data? = nil,
         scriptName: String? = nil,
-        usesBackgroundRuntime: Bool = true,
         onScriptReady: @escaping (RunJSViewModel) -> Void
     ) -> Outcome {
-        let keepAlive = DebugKeepAliveLease(usesBackgroundRuntime: usesBackgroundRuntime)
+        let configuration = DispatchQueue.main.sync { DeviceConnectionContext.Configuration() }
+        let isLocal = configuration.targetIPAddress == DeviceConnectionContext.defaultTargetIPAddress
+        let keepAlive = DebugKeepAliveLease(usesBackgroundRuntime: isLocal)
         defer { keepAlive.invalidate() }
         let failure: Error?
         do {
-            let configuration = try waitForDevice()
-            if (try? JITEnableContext.shared.developerDiskImage(for: configuration))?.isAppleTV == true {
-                keepAlive.prepareForAppleTV()
-            }
+            try waitForDevice(configuration: configuration, keepAlive: keepAlive)
             let script = scriptData.map { (data: $0, name: scriptName ?? bundleID ?? "Script") }
                 ?? bundleID.flatMap { ScriptStore.preferredScript(for: $0) }
             let callback: DebugAppCallback? = if ProcessInfo.processInfo.hasTXM, let script {
@@ -87,22 +85,30 @@ enum JITExecution {
         }
     }
 
-    private static func waitForDevice() throws -> DeviceConnectionContext.Configuration {
-        let configuration = DispatchQueue.main.sync {
-            let configuration = DeviceConnectionContext.Configuration()
+    private static func waitForDevice(configuration: DeviceConnectionContext.Configuration,
+                                      keepAlive: DebugKeepAliveLease) throws {
+        DispatchQueue.main.sync {
             startTunnelInBackground(showErrorUI: false)
-            return configuration
         }
+        var checkedTarget = configuration.targetIPAddress == DeviceConnectionContext.defaultTargetIPAddress
         let deadline = ContinuousClock.now.advanced(by: .seconds(20))
         repeat {
             let state = DispatchQueue.main.sync {
                 let tunnel = TunnelManager.shared
-                return (ready: MountingProgress.shared.coolisMounted && tunnel.connectedConfiguration == configuration,
+                let connected = tunnel.isConnected && tunnel.connectedConfiguration == configuration
+                return (connected: connected, ready: connected && MountingProgress.shared.coolisMounted,
                         error: tunnel.lastError)
             }
             guard configuration == .init() else { throw CancellationError() }
             if let error = state.error { throw error }
-            if state.ready { return configuration }
+            if !checkedTarget, state.connected,
+               let image = try? JITEnableContext.shared.developerDiskImage(for: configuration) {
+                checkedTarget = true
+                if image.isAppleTV {
+                    keepAlive.activate()
+                }
+            }
+            if state.ready { return }
             Thread.sleep(forTimeInterval: 0.2)
         } while ContinuousClock.now < deadline
         throw NSError(domain: "StikDebug", code: -1, userInfo: [

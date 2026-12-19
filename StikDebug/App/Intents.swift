@@ -154,7 +154,7 @@ struct EnableJITIntent: AppIntent, ForegroundContinuableIntent {
 
         let target = app?.displayName ?? bundleID
         let result = await Task.detached(priority: .userInitiated) {
-            JITExecution.run(bundleID: bundleID, usesBackgroundRuntime: KeepAliveLiveActivity.isStandalone) { model in
+            JITExecution.run(bundleID: bundleID) { model in
                 NotificationCenter.default.post(name: .intentJSScriptReady, object: nil, userInfo: ["model": model])
             }
         }.value
