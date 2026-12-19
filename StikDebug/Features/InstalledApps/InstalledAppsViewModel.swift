@@ -14,6 +14,7 @@ final class InstalledAppsViewModel: ObservableObject {
     @Published private(set) var systemApps: [String: String] = [:]
     @Published private(set) var debuggableItems: [InstalledAppListItem] = []
     @Published private(set) var launchItems: [InstalledAppListItem] = []
+    @Published private(set) var liveContainerGuests: [LiveContainerGuest] = []
     @Published private(set) var hasReadApps = false
     @Published private(set) var isLoading = false
     @Published private(set) var hasConfirmedAppList = false
@@ -21,6 +22,7 @@ final class InstalledAppsViewModel: ObservableObject {
     @Published private(set) var lastError: String?
 
     private let workQueue = DispatchQueue(label: "com.stik.installedApps", qos: .userInitiated)
+    private let includeLiveContainerGuests: Bool
     private let cache = UserDefaults(suiteName: ScriptStore.favoriteAppNamesSuiteName) ?? .standard
     private let cacheKeyDebuggable = "cachedDebuggableApps"
     private let cacheKeyNonDebuggable = "cachedNonDebuggableApps"
@@ -30,7 +32,8 @@ final class InstalledAppsViewModel: ObservableObject {
     private var refreshPending = false
     private var connectionGeneration = 0
 
-    init() {
+    init(includeLiveContainerGuests: Bool = false) {
+        self.includeLiveContainerGuests = includeLiveContainerGuests
         loadCachedApps()
         Self.hasReadAppsThisSession
             .assign(to: &$hasReadApps)
@@ -48,6 +51,7 @@ final class InstalledAppsViewModel: ObservableObject {
                 self.connectionGeneration += 1
                 self.isConnected = connected
                 self.hasConfirmedAppList = false
+                self.liveContainerGuests = []
                 if connected {
                     self.refreshAppLists()
                 }
@@ -63,6 +67,7 @@ final class InstalledAppsViewModel: ObservableObject {
 
         refreshInProgress = true
         let generation = connectionGeneration
+        let configuration = DeviceConnectionContext.Configuration()
         hasConfirmedAppList = false
         isLoading = true
         lastError = nil
@@ -79,6 +84,17 @@ final class InstalledAppsViewModel: ObservableObject {
                     debuggable: debuggable,
                     hiddenSystem: hiddenSystem
                 )
+                let guests: [LiveContainerGuest]
+                if self.includeLiveContainerGuests {
+                    let containers = debuggable.filter {
+                        PairingDestinationApp.isLiveContainer(bundleID: $0.key, names: [$0.value])
+                    }
+                    let loadIcons = UserDefaults.standard.object(forKey: "loadAppIconsOnJIT") as? Bool ?? true
+                    guests = (try? JITEnableContext.shared.liveContainerGuests(in: containers, configuration: configuration,
+                                                                              loadIcons: loadIcons)) ?? []
+                } else {
+                    guests = []
+                }
                 self.cacheApps(
                     debuggable: debuggable,
                     nonDebuggable: classifiedApps.nonDebuggable,
@@ -99,6 +115,7 @@ final class InstalledAppsViewModel: ObservableObject {
                         nonDebuggable: classifiedApps.nonDebuggable,
                         system: classifiedApps.system
                     )
+                    self.liveContainerGuests = guests
                     self.finishRefresh()
                 }
             } catch {

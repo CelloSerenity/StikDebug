@@ -12,6 +12,7 @@ enum JITExecution {
         pid: Int? = nil,
         scriptData: Data? = nil,
         scriptName: String? = nil,
+        liveContainerGuest: LiveContainerGuest? = nil,
         onScriptReady: @escaping (RunJSViewModel) -> Void
     ) -> Outcome {
         let configuration = DispatchQueue.main.sync { DeviceConnectionContext.Configuration() }
@@ -21,8 +22,18 @@ enum JITExecution {
         let failure: Error?
         do {
             try waitForDevice(configuration: configuration, keepAlive: keepAlive)
-            let script = scriptData.map { (data: $0, name: scriptName ?? bundleID ?? "Script") }
-                ?? bundleID.flatMap { ScriptStore.preferredScript(for: $0) }
+            let guestLaunch = try liveContainerGuest.map {
+                try JITEnableContext.shared.prepareLiveContainerGuest($0, configuration: configuration)
+            }
+            let script: (data: Data, name: String)? = if let scriptData {
+                (data: scriptData, name: scriptName ?? bundleID ?? "Script")
+            } else if let guest = liveContainerGuest {
+                ScriptStore.preferredScript(for: guest.bundleID, appName: guest.name)
+                    ?? guestLaunch?.script
+                    ?? ScriptStore.script(named: "universal.js")
+            } else {
+                bundleID.flatMap { ScriptStore.preferredScript(for: $0) }
+            }
             let callback: DebugAppCallback? = if ProcessInfo.processInfo.hasTXM, let script {
                 scriptCallback(data: script.data, name: script.name, resumeBundleID: pid == nil ? nil : bundleID,
                                keepAlive: keepAlive, onScriptReady: onScriptReady)
@@ -42,6 +53,7 @@ enum JITExecution {
                                                      logger: logger, jsCallback: callback)
             } else if let bundleID {
                 try JITEnableContext.shared.debugApp(withBundleID: bundleID, configuration: configuration,
+                                                     arguments: guestLaunch?.arguments ?? [],
                                                      logger: logger, jsCallback: callback)
             } else {
                 throw NSError(domain: "StikDebug", code: -1, userInfo: [

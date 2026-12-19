@@ -1116,3 +1116,248 @@ extension JITEnableContext {
         }
     }
 }
+
+struct LiveContainerGuest: Identifiable {
+    let hostBundleID: String
+    let hostName: String
+    let folder: String
+    let bundleID: String
+    let name: String
+    let icon: Data?
+    let configuration: DeviceConnectionContext.Configuration
+
+    var id: String { "\(hostBundleID)/\(folder)" }
+}
+
+extension JITEnableContext {
+    func liveContainerGuests(
+        in hosts: [String: String], configuration: DeviceConnectionContext.Configuration, loadIcons: Bool
+    ) throws -> [LiveContainerGuest] {
+        guard !hosts.isEmpty else { return [] }
+        return try withFreshDebugTunnel(hostname: "StikDebug", configuration: configuration) { adapter, handshake in
+            var guests: [LiveContainerGuest] = []
+            for (hostBundleID, hostName) in hosts {
+                let hostGuests = try? IdeviceBridge.withAppDocuments(
+                    bundleID: hostBundleID, adapter: adapter, handshake: handshake
+                ) { afc -> [LiveContainerGuest] in
+                    let folders = try IdeviceBridge.afcDirectory(afc, at: "/Documents/Applications")
+                    return folders.compactMap { folder in
+                        guard let (_, info, settings) = try? IdeviceBridge.liveContainerGuestInfo(afc, folder: folder),
+                              let bundleID = IdeviceBridge.liveContainerGuestBundleID(info, settings: settings),
+                              !bundleID.isEmpty else { return nil }
+                        let name = info["CFBundleDisplayName"] as? String ?? info["CFBundleName"] as? String
+                            ?? info["CFBundleExecutable"] as? String ?? folder
+                        let icon = loadIcons ? try? IdeviceBridge.afcData(afc, at: "/Documents/Applications/\(folder)/LCAppIconLight.png") : nil
+                        return LiveContainerGuest(hostBundleID: hostBundleID, hostName: hostName, folder: folder,
+                                                  bundleID: bundleID, name: name, icon: icon, configuration: configuration)
+                    }
+                }
+                guests.append(contentsOf: hostGuests ?? [])
+            }
+            return guests.sorted {
+                let order = $0.name.localizedCaseInsensitiveCompare($1.name)
+                return order == .orderedSame ? $0.id < $1.id : order == .orderedAscending
+            }
+        }
+    }
+
+    func prepareLiveContainerGuest(
+        _ guest: LiveContainerGuest, configuration: DeviceConnectionContext.Configuration
+    ) throws -> (arguments: [String], script: (data: Data, name: String)?) {
+        guard guest.configuration == configuration, configuration == .init() else { throw CancellationError() }
+        return try withFreshDebugTunnel(hostname: "StikDebug", configuration: configuration) { adapter, handshake in
+            if configuration.targetIPAddress == DeviceConnectionContext.defaultTargetIPAddress,
+               let home = ProcessInfo.processInfo.environment["LC_HOME_PATH"] {
+                let apps = try IdeviceBridge.plistDictionaries(adapter: adapter, handshake: handshake)
+                let host = apps.first { ($0["CFBundleIdentifier"] as? String) == guest.hostBundleID }
+                guard let container = host?["Container"] as? String,
+                      URL(fileURLWithPath: container).lastPathComponent != URL(fileURLWithPath: home).lastPathComponent else {
+                    throw IdeviceBridge.makeError(message: "Open StikDebug outside this LiveContainer to launch its apps.")
+                }
+            }
+            return try IdeviceBridge.withAppDocuments(bundleID: guest.hostBundleID, adapter: adapter, handshake: handshake) { afc in
+                let (data, info, settings) = try IdeviceBridge.liveContainerGuestInfo(afc, folder: guest.folder)
+                guard IdeviceBridge.liveContainerGuestBundleID(info, settings: settings) == guest.bundleID else {
+                    throw IdeviceBridge.makeError(message: "This LiveContainer app has changed. Refresh the app list and try again.")
+                }
+
+                var script: (data: Data, name: String)?
+                if let encoded = settings["jitLaunchScriptJs"] as? String,
+                   let scriptData = Data(base64Encoded: encoded), !scriptData.isEmpty {
+                    script = (scriptData, guest.name)
+                }
+                let container = try IdeviceBridge.liveContainerDataFolder(afc, guest: guest, settings: settings, original: data)
+                return (["-selected", guest.folder, "-selectedContainer", container], script)
+            }
+        }
+    }
+}
+
+private extension IdeviceBridge {
+    static func withAppDocuments<T>(bundleID: String, adapter: OpaquePointer, handshake: OpaquePointer,
+                                    _ body: (OpaquePointer) throws -> T) throws -> T {
+        let client = try connectClient(
+            fallback: "Failed to connect to app Documents",
+            missingClientMessage: "House Arrest client was not created",
+            connect: { house_arrest_client_connect_rsd(adapter, handshake, $0) }
+        )
+        var afc: OpaquePointer?
+        if let error = house_arrest_vend_container(client, bundleID, &afc) {
+            throw consumeFFIError(error, fallback: "Failed to open LiveContainer Documents")
+        }
+        guard let afc else { throw makeError(message: "App Documents connection was not created") }
+        defer { afc_client_free(afc) }
+        return try body(afc)
+    }
+
+    static func afcDirectory(_ client: OpaquePointer, at path: String) throws -> [String] {
+        var entries: UnsafeMutablePointer<UnsafeMutablePointer<CChar>?>?
+        var count = 0
+        if let error = afc_list_directory(client, path, &entries, &count) {
+            throw consumeFFIError(error, fallback: "Failed to list LiveContainer directory")
+        }
+        guard let entries else { return [] }
+        defer {
+            for index in 0..<count { idevice_string_free(entries[index]) }
+            free(entries)
+        }
+        return (0..<count).compactMap { string(from: entries[$0]) }
+    }
+
+    static func afcData(_ client: OpaquePointer, at path: String) throws -> Data {
+        var info = AfcFileInfo()
+        if let error = afc_get_file_info(client, path, &info) {
+            throw consumeFFIError(error, fallback: "Failed to inspect LiveContainer file")
+        }
+        defer { afc_file_info_free(&info) }
+        guard info.size <= 4 * 1024 * 1024 else {
+            throw makeError(message: "LiveContainer file is too large")
+        }
+        var file: OpaquePointer?
+        if let error = afc_file_open(client, path, AfcRdOnly, &file) {
+            throw consumeFFIError(error, fallback: "Failed to open LiveContainer file")
+        }
+        guard let file else { throw makeError(message: "LiveContainer file handle was not created") }
+        defer { if let error = afc_file_close(file) { idevice_error_free(error) } }
+
+        var result = Data()
+        while result.count < info.size {
+            var bytes: UnsafeMutablePointer<UInt8>?
+            var length = 0
+            let remaining = min(info.size - result.count, 64 * 1024)
+            if let error = afc_file_read(file, &bytes, UInt(remaining), &length) {
+                throw consumeFFIError(error, fallback: "Failed to read LiveContainer file")
+            }
+            defer { if let bytes { afc_file_read_data_free(bytes, length) } }
+            guard length > 0, let bytes else {
+                throw makeError(message: "LiveContainer file ended unexpectedly")
+            }
+            result.append(bytes, count: length)
+        }
+        return result
+    }
+
+    static func liveContainerGuestInfo(_ afc: OpaquePointer, folder: String) throws -> (Data, [String: Any], [String: Any]) {
+        guard isLiveContainerPathComponent(folder), folder.hasSuffix(".app") else {
+            throw makeError(message: "Invalid LiveContainer app folder")
+        }
+        let base = "/Documents/Applications/\(folder)"
+        let infoData = try afcData(afc, at: base + "/Info.plist")
+        let settingsData = try afcData(afc, at: base + "/LCAppInfo.plist")
+        guard let info = try PropertyListSerialization.propertyList(from: infoData, format: nil) as? [String: Any],
+              let settings = try PropertyListSerialization.propertyList(from: settingsData, format: nil) as? [String: Any],
+              settings["isHidden"] as? Bool != true, settings["isLocked"] as? Bool != true else {
+            throw makeError(message: "This LiveContainer app is hidden, locked or unavailable.")
+        }
+        return (settingsData, info, settings)
+    }
+
+    static func liveContainerGuestBundleID(_ info: [String: Any], settings: [String: Any]) -> String? {
+        if settings["doUseLCBundleId"] as? Bool == true,
+           let original = settings["LCOrignalBundleIdentifier"] as? String, !original.isEmpty {
+            return original
+        }
+        return info["CFBundleIdentifier"] as? String
+    }
+
+    static func isLiveContainerPathComponent(_ name: String) -> Bool {
+        !name.isEmpty && name != "." && name != ".." && !name.contains("/") && !name.contains("\\") && !name.contains("\0")
+    }
+
+    static func liveContainerDataFolder(_ afc: OpaquePointer, guest: LiveContainerGuest,
+                                        settings: [String: Any], original: Data) throws -> String {
+        guard settings["LCContainers"] == nil || settings["LCContainers"] is [[String: Any]] else {
+            throw makeError(message: "LiveContainer data container settings are invalid.")
+        }
+        let containers = settings["LCContainers"] as? [[String: Any]] ?? []
+        let root = "/Documents/Data/Application"
+        if let selected = settings["LCDataUUID"] as? String, !selected.isEmpty {
+            guard isLiveContainerPathComponent(selected) else {
+                throw makeError(message: "Invalid LiveContainer data container")
+            }
+            return selected
+        }
+        if let first = containers.first?["folderName"] as? String, isLiveContainerPathComponent(first) {
+            return first
+        }
+        guard containers.isEmpty else {
+            throw makeError(message: "Open this app in LiveContainer once to select its data container.")
+        }
+
+        let folder = UUID().uuidString
+        for path in ["/Documents/Data", root] where (try? afcDirectory(afc, at: path)) == nil {
+            if let error = afc_make_directory(afc, path) {
+                throw consumeFFIError(error, fallback: "Failed to create LiveContainer data directory")
+            }
+        }
+        if let error = afc_make_directory(afc, root + "/" + folder) {
+            throw consumeFFIError(error, fallback: "Failed to create LiveContainer app data container")
+        }
+        let containerPath = root + "/" + folder + "/LCContainerInfo.plist"
+        let settingsPath = "/Documents/Applications/\(guest.folder)/LCAppInfo.plist"
+        var saved = false
+        defer {
+            if !saved, (try? afcData(afc, at: settingsPath)) == original {
+                for path in [containerPath, root + "/" + folder] {
+                    if let error = afc_remove_path(afc, path) { idevice_error_free(error) }
+                }
+            }
+        }
+        let container: [String: Any] = [
+            "appIdentifier": guest.bundleID, "name": folder, "keychainGroupId": Int.random(in: 0..<128),
+            "isolateAppGroup": false, "spoofIdentifierForVendor": false
+        ]
+        try afcWritePlist(afc, at: containerPath, plist: container)
+
+        var updated = settings
+        updated["LCContainers"] = [["folderName": folder, "name": folder]]
+        updated["LCDataUUID"] = folder
+        let temporaryPath = settingsPath + "." + UUID().uuidString
+        defer { if let error = afc_remove_path(afc, temporaryPath) { idevice_error_free(error) } }
+        try afcWritePlist(afc, at: temporaryPath, plist: updated)
+        guard try afcData(afc, at: settingsPath) == original else {
+            throw makeError(message: "LiveContainer app settings changed. Try again.")
+        }
+        if let error = afc_rename_path(afc, temporaryPath, settingsPath) {
+            throw consumeFFIError(error, fallback: "Failed to save LiveContainer app data settings")
+        }
+        saved = true
+        return folder
+    }
+
+    static func afcWritePlist(_ client: OpaquePointer, at path: String, plist: [String: Any]) throws {
+        let data = try PropertyListSerialization.data(fromPropertyList: plist, format: .binary, options: 0)
+        var file: OpaquePointer?
+        if let error = afc_file_open(client, path, AfcWr, &file) {
+            throw consumeFFIError(error, fallback: "Failed to open LiveContainer data file")
+        }
+        guard let file else { throw makeError(message: "LiveContainer file handle was not created") }
+        let writeError = data.withUnsafeBytes { afc_file_write(file, $0.bindMemory(to: UInt8.self).baseAddress, data.count) }
+        let closeError = afc_file_close(file)
+        if let writeError {
+            if let closeError { idevice_error_free(closeError) }
+            throw consumeFFIError(writeError, fallback: "Failed to write LiveContainer data file")
+        }
+        if let closeError { throw consumeFFIError(closeError, fallback: "Failed to close LiveContainer data file") }
+    }
+}

@@ -14,6 +14,7 @@ struct InstalledAppsListView: View {
 
     let onSelectApp: (String, String) -> Void
     let onEnableByPID: (() -> Void)?
+    let onSelectLiveContainerGuest: ((LiveContainerGuest) -> Void)?
     let showDoneButton: Bool
     let mode: AppListMode
 
@@ -21,7 +22,7 @@ struct InstalledAppsListView: View {
 
     @ObservedObject private var tunnel = TunnelManager.shared
     @ObservedObject private var mounting = MountingProgress.shared
-    @StateObject private var viewModel = InstalledAppsViewModel()
+    @StateObject private var viewModel: InstalledAppsViewModel
 
     @AppStorage("recentApps") private var recentApps: [String] = []
     @AppStorage("favoriteApps") private var favoriteApps: [String] = [] {
@@ -47,13 +48,16 @@ struct InstalledAppsListView: View {
     init(
         onSelectApp: @escaping (String, String) -> Void,
         onEnableByPID: (() -> Void)? = nil,
+        onSelectLiveContainerGuest: ((LiveContainerGuest) -> Void)? = nil,
         showDoneButton: Bool = true,
         mode: AppListMode = .debuggable
     ) {
         self.onSelectApp = onSelectApp
         self.onEnableByPID = onEnableByPID
+        self.onSelectLiveContainerGuest = onSelectLiveContainerGuest
         self.showDoneButton = showDoneButton
         self.mode = mode
+        _viewModel = StateObject(wrappedValue: InstalledAppsViewModel(includeLiveContainerGuests: onSelectLiveContainerGuest != nil))
     }
 
     var body: some View {
@@ -209,11 +213,16 @@ struct InstalledAppsListView: View {
 
     private var debuggableAppsList: some View {
         let snapshot = debuggableSnapshot
+        let query = InstalledAppListItem.normalized(debuggableSearchText)
+        let guests = viewModel.liveContainerGuests.filter {
+            InstalledAppListItem(bundleID: $0.bundleID, name: $0.name).matches(query) ||
+                InstalledAppListItem(bundleID: $0.hostBundleID, name: $0.hostName).matches(query)
+        }
 
         return List {
             connectionStatusSection
 
-            if snapshot.apps.isEmpty && viewModel.hasConfirmedAppList {
+            if snapshot.apps.isEmpty && guests.isEmpty && viewModel.hasConfirmedAppList {
                 EmptyAppListState(
                     systemImage: snapshot.searchIsActive ? "text.magnifyingglass" : "magnifyingglass",
                     title: snapshot.searchIsActive ? "No matching apps".localized : "No JIT Apps Found".localized,
@@ -221,8 +230,37 @@ struct InstalledAppsListView: View {
                         ? "Try a different name or bundle identifier.".localized
                         : "StikDebug can only connect to apps with the \"get-task-allow\" entitlement.".localized
                 )
-            } else {
+            } else if !snapshot.apps.isEmpty {
                 debuggableAppSections(snapshot: snapshot)
+            }
+            if let onSelectLiveContainerGuest, !guests.isEmpty {
+                Section("LiveContainer Apps") {
+                    ForEach(guests) { guest in
+                        Button {
+                            onSelectLiveContainerGuest(guest)
+                        } label: {
+                            HStack(spacing: 16) {
+                                if loadAppIconsOnJIT {
+                                    AppIconView(image: guest.icon.flatMap { UIImage(data: $0) })
+                                }
+                                VStack(alignment: .leading, spacing: 3) {
+                                    Text(guest.name)
+                                        .font(.system(size: 17, weight: .semibold))
+                                        .foregroundStyle(.primary)
+                                    Text(guest.hostName)
+                                        .font(.system(size: 14))
+                                        .foregroundStyle(.secondary)
+                                    Text(guest.bundleID)
+                                        .font(.system(size: 14))
+                                        .foregroundStyle(.secondary)
+                                        .lineLimit(1)
+                                }
+                                Spacer()
+                            }
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
             }
         }
         .listStyle(.insetGrouped)

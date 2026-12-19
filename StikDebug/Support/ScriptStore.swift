@@ -103,8 +103,8 @@ enum ScriptStore {
         defaults.set(mapping, forKey: assignmentKey)
     }
 
-    static func preferredScript(for bundleID: String, fileManager: FileManager = .default) -> (data: Data, name: String)? {
-        assignedScript(for: bundleID, fileManager: fileManager) ?? autoScript(for: bundleID, fileManager: fileManager)
+    static func preferredScript(for bundleID: String, appName: String? = nil, fileManager: FileManager = .default) -> (data: Data, name: String)? {
+        assignedScript(for: bundleID, fileManager: fileManager) ?? autoScript(for: bundleID, appName: appName, fileManager: fileManager)
     }
 
     static func favoriteAppName(
@@ -158,7 +158,7 @@ enum ScriptStore {
         return (data, scriptName)
     }
 
-    private static func autoScript(for bundleID: String, fileManager: FileManager) -> (data: Data, name: String)? {
+    private static func autoScript(for bundleID: String, appName: String?, fileManager: FileManager) -> (data: Data, name: String)? {
         guard ProcessInfo.processInfo.hasTXM else {
             return nil
         }
@@ -166,7 +166,7 @@ enum ScriptStore {
             return nil
         }
 
-        let appName = (try? JITEnableContext.shared.getAppList()[bundleID]) ?? favoriteAppName(for: bundleID)
+        let appName = appName ?? (try? JITEnableContext.shared.getAppList()[bundleID]) ?? favoriteAppName(for: bundleID)
         guard let appName,
               let resource = autoScriptResource(for: appName) else {
             return nil

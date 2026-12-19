@@ -45,6 +45,8 @@ struct HomeView: View {
             }
         }, onEnableByPID: {
             isShowingPIDJIT = true
+        }, onSelectLiveContainerGuest: { guest in
+            startJITInBackground(bundleID: guest.hostBundleID, displayName: guest.name, liveContainerGuest: guest)
         }, showDoneButton: false)
         .overlay(alignment: .bottom) {
             if let debugFeedback {
@@ -353,7 +355,8 @@ struct HomeView: View {
         .accessibilityLabel(feedback.message)
     }
 
-    private func startJITInBackground(bundleID: String? = nil, pid: Int? = nil, scriptData: Data? = nil, scriptName: String? = nil, displayName: String? = nil) {
+    private func startJITInBackground(bundleID: String? = nil, pid: Int? = nil, scriptData: Data? = nil, scriptName: String? = nil, displayName: String? = nil,
+                                      liveContainerGuest: LiveContainerGuest? = nil) {
         let targetName = displayName ?? bundleID ?? pid.map { String(format: "process %d".localized, $0) } ?? "app".localized
         let startingMessage = String(format: "Starting JIT for %@".localized, targetName)
         LogManager.shared.addInfoLog("Starting Debug for \(bundleID ?? String(pid ?? 0))")
@@ -363,7 +366,8 @@ struct HomeView: View {
         AccessibilityAnnouncer.announce(startingMessage)
 
         DispatchQueue.global(qos: .userInitiated).async {
-            let result = JITExecution.run(bundleID: bundleID, pid: pid, scriptData: scriptData, scriptName: scriptName) {
+            let result = JITExecution.run(bundleID: bundleID, pid: pid, scriptData: scriptData, scriptName: scriptName,
+                                          liveContainerGuest: liveContainerGuest) {
                 scriptRunModel = $0
             }
 

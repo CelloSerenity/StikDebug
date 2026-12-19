@@ -941,13 +941,16 @@ final class JITEnableContext {
     }
 
     func debugApp(withBundleID bundleID: String, configuration: DeviceConnectionContext.Configuration = .init(),
-                  logger: LogFunc?, jsCallback: DebugAppCallback?) throws {
+                  arguments: [String] = [], logger: LogFunc?, jsCallback: DebugAppCallback?) throws {
         try runDebugSession(configuration: configuration, logger: logger, callback: jsCallback) { remoteServer in
             try withProcessControl(remoteServer: remoteServer) { processControl in
                 var pid: UInt64 = 0
                 let ffiError = bundleID.withCString { bundleID in
                     Self.withCStringArray(Self.mallocDebugEnvVars()) { envPtr, envCount in
-                        process_control_launch_app(processControl, bundleID, envPtr, envCount, nil, 0, true, false, &pid)
+                        Self.withCStringArray(arguments) { argsPtr, argsCount in
+                            process_control_launch_app(processControl, bundleID, envPtr, envCount, argsPtr, argsCount,
+                                                       true, !arguments.isEmpty, &pid)
+                        }
                     }
                 }
 

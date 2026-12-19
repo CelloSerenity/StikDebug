@@ -334,7 +334,7 @@ struct LaunchAppRow: View {
     }
 }
 
-private struct AppIconView: View {
+struct AppIconView: View {
     let image: UIImage?
 
     var body: some View {
