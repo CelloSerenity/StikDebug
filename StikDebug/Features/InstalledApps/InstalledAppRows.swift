@@ -336,6 +336,7 @@ struct LaunchAppRow: View {
 
 struct AppIconView: View {
     let image: UIImage?
+    var trimsRenderedBorder = false
 
     var body: some View {
         Group {
@@ -348,7 +349,8 @@ struct AppIconView: View {
                     .resizable()
                     .aspectRatio(contentMode: .fit)
                     .frame(width: width, height: height)
-                    .clipShape(RoundedRectangle(cornerRadius: isLandscape ? 6 : 12, style: .continuous))
+                    .scaleEffect(trimsRenderedBorder ? 1.10 : 1)
+                    .clipShape(RoundedRectangle(cornerRadius: isLandscape ? 6 : (trimsRenderedBorder ? 15 : 12), style: .continuous))
                     .shadow(color: .black.opacity(0.18), radius: 3, x: 0, y: 1.5)
                     .transition(.opacity.combined(with: .scale))
             } else {

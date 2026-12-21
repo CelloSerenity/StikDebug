@@ -1124,6 +1124,7 @@ struct LiveContainerGuest: Identifiable {
     let bundleID: String
     let name: String
     let icon: Data?
+    let iconHasRenderedBorder: Bool
     let configuration: DeviceConnectionContext.Configuration
 
     var id: String { "\(hostBundleID)/\(folder)" }
@@ -1147,9 +1148,10 @@ extension JITEnableContext {
                               !bundleID.isEmpty else { return nil }
                         let name = info["CFBundleDisplayName"] as? String ?? info["CFBundleName"] as? String
                             ?? info["CFBundleExecutable"] as? String ?? folder
-                        let icon = loadIcons ? try? IdeviceBridge.afcData(afc, at: "/Documents/Applications/\(folder)/LCAppIconLight.png") : nil
+                        let icon = loadIcons ? IdeviceBridge.liveContainerIcon(afc, folder: folder, info: info) : nil
                         return LiveContainerGuest(hostBundleID: hostBundleID, hostName: hostName, folder: folder,
-                                                  bundleID: bundleID, name: name, icon: icon, configuration: configuration)
+                                                  bundleID: bundleID, name: name, icon: icon?.data,
+                                                  iconHasRenderedBorder: icon?.hasRenderedBorder ?? false, configuration: configuration)
                     }
                 }
                 guests.append(contentsOf: hostGuests ?? [])
@@ -1278,6 +1280,49 @@ private extension IdeviceBridge {
             return original
         }
         return info["CFBundleIdentifier"] as? String
+    }
+
+    static func liveContainerIcon(_ afc: OpaquePointer, folder: String, info: [String: Any])
+        -> (data: Data, hasRenderedBorder: Bool)? {
+        let base = "/Documents/Applications/\(folder)"
+        var iconNames = info["CFBundleIconFiles"] as? [String] ?? []
+        if let name = info["CFBundleIconFile"] as? String {
+            iconNames.append(name)
+        }
+        for key in ["CFBundleIcons", "CFBundleIcons~ipad"] {
+            guard let icons = info[key] as? [String: Any],
+                  let primary = icons["CFBundlePrimaryIcon"] as? [String: Any] else { continue }
+            iconNames += primary["CFBundleIconFiles"] as? [String] ?? []
+            if let name = primary["CFBundleIconName"] as? String {
+                iconNames.append(name)
+            }
+        }
+
+        func iconStem(_ fileName: String) -> String {
+            let name = fileName.lowercased()
+            let stem = name.hasSuffix(".png") ? String(name.dropLast(4)) : name
+            return stem.replacingOccurrences(of: "(?:@[123]x|~(?:iphone|ipad))+$", with: "", options: .regularExpression)
+        }
+
+        let stems = Set(iconNames.map(iconStem))
+        if !stems.isEmpty, let files = try? afcDirectory(afc, at: base) {
+            let candidates = files.filter {
+                isLiveContainerPathComponent($0) && $0.lowercased().hasSuffix(".png") &&
+                    !$0.hasPrefix("LCAppIcon") && stems.contains(iconStem($0))
+            }
+            var best: (data: Data, width: Int)?
+            for name in candidates {
+                if let data = try? afcData(afc, at: base + "/" + name),
+                   let image = UIImage(data: data)?.cgImage, image.width > (best?.width ?? 0) {
+                    best = (data, image.width)
+                }
+            }
+            if let best {
+                return (best.data, false)
+            }
+        }
+
+        return (try? afcData(afc, at: base + "/LCAppIconLight.png")).map { ($0, true) }
     }
 
     static func isLiveContainerPathComponent(_ name: String) -> Bool {

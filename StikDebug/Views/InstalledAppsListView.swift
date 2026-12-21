@@ -241,7 +241,8 @@ struct InstalledAppsListView: View {
                         } label: {
                             HStack(spacing: 16) {
                                 if loadAppIconsOnJIT {
-                                    AppIconView(image: guest.icon.flatMap { UIImage(data: $0) })
+                                    AppIconView(image: guest.icon.flatMap { UIImage(data: $0) },
+                                                trimsRenderedBorder: guest.iconHasRenderedBorder)
                                 }
                                 VStack(alignment: .leading, spacing: 3) {
                                     Text(guest.name)
