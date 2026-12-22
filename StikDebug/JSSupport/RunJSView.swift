@@ -326,6 +326,7 @@ struct RunJSView: View {
                 } else {
                     ForEach(Array(model.logs.enumerated()), id: \.offset) { index, logStr in
                         Text(logStr)
+                            .textSelection(.enabled)
                             .id(index)
                     }
                 }
