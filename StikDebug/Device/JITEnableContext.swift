@@ -577,7 +577,7 @@ final class JITEnableContext {
         }
     }
 
-    func renewClassicPairing(configuration: DeviceConnectionContext.Configuration) throws {
+    func renewClassicPairing(configuration: DeviceConnectionContext.Configuration) throws -> String? {
         guard ClassicLockdownConnection.isSupported,
               configuration.targetIPAddress == DeviceConnectionContext.defaultTargetIPAddress,
               PairingFileStore.hasRemotePairing(at: configuration.pairingFileURL) else {
@@ -585,14 +585,31 @@ final class JITEnableContext {
         }
         let original = try Data(contentsOf: configuration.pairingFileURL)
         guard configuration == .init() else { throw CancellationError() }
-        var tunnel = try createTunnel(hostname: "StikDebug", configuration: configuration)
+        var tunnel: TunnelHandles
+        do {
+            tunnel = try createTunnel(hostname: "StikDebug", configuration: configuration)
+        } catch {
+            throw NSError(domain: ClassicLockdownConnection.serviceErrorDomain, code: (error as NSError).code, userInfo: [
+                NSLocalizedDescriptionKey: "Could not open the Remote Pairing tunnel (code \((error as NSError).code)). Connect the Loopback VPN and try again."
+            ])
+        }
         defer { tunnel.free() }
         guard let adapter = tunnel.adapter, let handshake = tunnel.handshake else {
             throw makeError("Could not open the Remote Pairing tunnel.")
         }
         let pairing = try ClassicLockdownConnection.pair(adapter: adapter, handshake: handshake)
+        tunnel.free()
         guard configuration == .init() else { throw CancellationError() }
         try PairingFileStore.storeClassicPairing(pairing, original: original, at: configuration.pairingFileURL)
+
+        do {
+            let direct = try ClassicLockdownConnection.createTunnel(pairingFileURL: configuration.pairingFileURL)
+            rsd_handshake_free(direct.handshake)
+            adapter_free(direct.adapter)
+            return nil
+        } catch {
+            return ClassicLockdownConnection.diagnosticMessage(for: error) ?? "Could not verify the direct Lockdown connection."
+        }
     }
 
     func importClassicPairing(_ pairing: Data, configuration: DeviceConnectionContext.Configuration) throws {

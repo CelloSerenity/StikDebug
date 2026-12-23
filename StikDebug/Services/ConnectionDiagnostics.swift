@@ -153,6 +153,9 @@ enum ConnectionDiagnostics {
         if error.domain == ClassicLockdownConnection.errorDomain {
             return error.code == ClassicLockdownConnection.rejectedPairingCode ? .classicPairingExpired : .classicConnectionUnavailable
         }
+        if error.domain == ClassicLockdownConnection.socketErrorDomain {
+            return .classicConnectionUnavailable
+        }
         if error.domain == ClassicLockdownConnection.serviceErrorDomain {
             switch error.code {
             case 23, 32: return .deviceLocked

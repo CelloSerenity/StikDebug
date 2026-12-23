@@ -354,17 +354,19 @@ struct SettingsView: View {
         Task { @MainActor in
             defer { isRenewingLockdownPairing = false }
             do {
-                try await Task.detached(priority: .userInitiated) {
+                let validationError = try await Task.detached(priority: .userInitiated) {
                     try JITEnableContext.shared.renewClassicPairing(configuration: configuration)
                 }.value
-                pairingImportMessage = (String(localized: "Lockdown pairing saved. Try connecting over Wi-Fi or Personal Hotspot without the Loopback VPN."), false)
+                if let validationError {
+                    pairingImportMessage = ("Lockdown pairing saved, but direct validation failed. \(validationError)", true)
+                } else {
+                    pairingImportMessage = ("Lockdown pairing saved and verified. You can disconnect the Loopback VPN while using Wi-Fi or Personal Hotspot.", false)
+                }
                 TunnelManager.shared.restart()
             } catch {
                 LogManager.shared.addErrorLog("Lockdown pairing creation failed (code \((error as NSError).code))")
-                let detail = error as NSError
-                pairingImportMessage = (detail.domain == ClassicLockdownConnection.errorDomain
-                    ? detail.localizedDescription
-                    : String(localized: "Could not create the Lockdown pairing. Connect the Loopback VPN, unlock the device, then try again. If pairing is refused, import a Classic pairing file made on a computer."), true)
+                pairingImportMessage = (ClassicLockdownConnection.diagnosticMessage(for: error)
+                    ?? String(localized: "Could not create the Lockdown pairing. Connect the Loopback VPN, unlock the device, then try again. If pairing is refused, import a Classic pairing file made on a computer."), true)
             }
         }
     }
@@ -385,10 +387,8 @@ struct SettingsView: View {
                 pairingImportMessage = (String(localized: "Lockdown pairing saved. You can disconnect the Loopback VPN while using Wi-Fi or Personal Hotspot."), false)
                 TunnelManager.shared.restart()
             } catch {
-                let detail = error as NSError
-                pairingImportMessage = (detail.domain == ClassicLockdownConnection.errorDomain
-                    ? detail.localizedDescription
-                    : String(localized: "Could not import the Lockdown pairing. Make sure it belongs to this device and connect to Wi-Fi or enable Personal Hotspot."), true)
+                pairingImportMessage = (ClassicLockdownConnection.diagnosticMessage(for: error)
+                    ?? String(localized: "Could not import the Lockdown pairing. Make sure it belongs to this device and connect to Wi-Fi or enable Personal Hotspot."), true)
             }
         }
     }

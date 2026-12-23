@@ -5,6 +5,7 @@ import idevice
 enum ClassicLockdownConnection {
     static let errorDomain = "StikDebug.ClassicLockdown"
     static let serviceErrorDomain = "StikDebug.LockdownService"
+    static let socketErrorDomain = "StikDebug.LockdownSocket"
     static let rejectedPairingCode = 1
     static let unavailableCode = 2
     private static let interruptedAuthenticationCode = 3
@@ -14,6 +15,12 @@ enum ClassicLockdownConnection {
             return true
         }
         return false
+    }
+
+    static func diagnosticMessage(for error: Error) -> String? {
+        let detail = error as NSError
+        guard [errorDomain, serviceErrorDomain, socketErrorDomain].contains(detail.domain) else { return nil }
+        return detail.localizedDescription
     }
 
     static func createTunnel(pairingFileURL: URL) throws -> (adapter: OpaquePointer, handshake: OpaquePointer) {
@@ -67,13 +74,7 @@ enum ClassicLockdownConnection {
         enableWirelessDebuggingIfNeeded(lockdown: lockdown)
         let hostID = UUID().uuidString
         let systemBUID = UUID().uuidString
-        do {
-            return try pair(lockdown: lockdown, hostID: hostID, systemBUID: systemBUID)
-        } catch {
-            let code = (error as NSError).code
-            guard [14, 18, 32].contains(code) else { throw error }
-            return try pairDirect(hostID: hostID, systemBUID: systemBUID)
-        }
+        return try pair(lockdown: lockdown, hostID: hostID, systemBUID: systemBUID)
     }
 
     private static func enableWirelessDebuggingIfNeeded(lockdown: OpaquePointer) {
@@ -94,34 +95,10 @@ enum ClassicLockdownConnection {
         }
     }
 
-    private static func pairDirect(hostID: String, systemBUID: String) throws -> Data {
-        for address in interfaceAddresses() {
-            for bindSource in [false, true] {
-                guard let connection = try? verifiedLockdownConnection(address: address, bindSource: bindSource) else { continue }
-                var lockdown: OpaquePointer?
-                if let error = lockdownd_new(connection, &lockdown) {
-                    idevice_error_free(error)
-                    continue
-                }
-                guard let lockdown else { continue }
-                defer { lockdownd_client_free(lockdown) }
-                do {
-                    return try pair(lockdown: lockdown, hostID: hostID, systemBUID: systemBUID)
-                } catch {
-                    let code = (error as NSError).code
-                    if [23, 27, 31, 32].contains(code) { throw error }
-                }
-            }
-        }
-        throw NSError(domain: errorDomain, code: unavailableCode, userInfo: [
-            NSLocalizedDescriptionKey: "iOS rejected on-device Lockdown pairing. Keep Wi-Fi or Personal Hotspot enabled and try again, or import a Classic pairing file made on a computer."
-        ])
-    }
-
     private static func pair(lockdown: OpaquePointer, hostID: String, systemBUID: String) throws -> Data {
         var pairing: OpaquePointer?
         if let error = lockdownd_pair(lockdown, hostID, systemBUID, "StikDebug", &pairing) {
-            throw ffiError(error, message: "Could not create a Lockdown pairing. Unlock the device and approve any pairing prompt.")
+            throw ffiError(error, message: "Could not create a Lockdown pairing through Remote Pairing. Unlock the device and approve any pairing prompt.")
         }
         guard let pairing else { throw unavailable() }
         defer { idevice_pairing_file_free(pairing) }
@@ -129,7 +106,7 @@ enum ClassicLockdownConnection {
         var bytes: UnsafeMutablePointer<UInt8>?
         var size: UInt = 0
         if let error = idevice_pairing_file_serialize(pairing, &bytes, &size) {
-            throw ffiError(error, message: "Could not save the Lockdown pairing.")
+            throw ffiError(error, message: "Could not serialize the Lockdown pairing created through Remote Pairing.")
         }
         guard let bytes else { throw unavailable() }
         defer { idevice_data_free(bytes, size) }
@@ -218,7 +195,7 @@ enum ClassicLockdownConnection {
         var type: UnsafeMutablePointer<CChar>?
         if let error = idevice_get_type(connection, &type) {
             idevice_free(connection)
-            throw ffiError(error, message: "The local Lockdown service did not respond.")
+            throw ffiError(error, message: "Direct Lockdown QueryType failed.")
         }
         defer { if let type { idevice_string_free(type) } }
         guard let type, String(cString: type) == "com.apple.mobile.lockdown" else {
@@ -256,17 +233,19 @@ enum ClassicLockdownConnection {
     // Lockdown still authenticates every service session with the Classic pairing record.
     private static func openSocket(port: UInt16, address: String, bindSource: Bool) throws -> OpaquePointer {
         let fd = socket(AF_INET6, SOCK_STREAM, 0)
-        guard fd >= 0 else { throw unavailable() }
+        guard fd >= 0 else { throw socketError("Socket creation", code: errno) }
         defer { close(fd) } // idevice_from_fd duplicates the descriptor.
 
         var disableIPv6Only: Int32 = 0
         var noSigPipe: Int32 = 1
         var interface = if_nametoindex("lo0")
-        guard interface != 0,
-              setsockopt(fd, IPPROTO_IPV6, IPV6_V6ONLY, &disableIPv6Only, socklen_t(MemoryLayout<Int32>.size)) == 0,
-              setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &noSigPipe, socklen_t(MemoryLayout<Int32>.size)) == 0,
-              setsockopt(fd, IPPROTO_IPV6, IPV6_BOUND_IF, &interface, socklen_t(MemoryLayout<UInt32>.size)) == 0 else {
-            throw unavailable()
+        guard interface != 0 else { throw socketError("Loopback interface lookup", code: ENODEV) }
+        guard setsockopt(fd, IPPROTO_IPV6, IPV6_V6ONLY, &disableIPv6Only, socklen_t(MemoryLayout<Int32>.size)) == 0,
+              setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &noSigPipe, socklen_t(MemoryLayout<Int32>.size)) == 0 else {
+            throw socketError("Socket configuration", code: errno)
+        }
+        guard setsockopt(fd, IPPROTO_IPV6, IPV6_BOUND_IF, &interface, socklen_t(MemoryLayout<UInt32>.size)) == 0 else {
+            throw socketError("Interface binding", code: errno)
         }
 
         func mappedAddress(_ ip: String, port: UInt16) throws -> sockaddr_in6 {
@@ -287,11 +266,13 @@ enum ClassicLockdownConnection {
                     Darwin.bind(fd, $0, socklen_t(MemoryLayout<sockaddr_in6>.size))
                 }
             }
-            guard result == 0 else { throw unavailable() }
+            guard result == 0 else { throw socketError("Source address binding", code: errno) }
         }
 
         let flags = fcntl(fd, F_GETFL, 0)
-        guard flags >= 0, fcntl(fd, F_SETFL, flags | O_NONBLOCK) == 0 else { throw unavailable() }
+        guard flags >= 0, fcntl(fd, F_SETFL, flags | O_NONBLOCK) == 0 else {
+            throw socketError("Nonblocking socket configuration", code: errno)
+        }
         var destination = try mappedAddress(bindSource ? "0.0.0.0" : address, port: port)
         let result = withUnsafePointer(to: &destination) {
             $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
@@ -299,13 +280,20 @@ enum ClassicLockdownConnection {
             }
         }
         if result != 0 {
-            guard errno == EINPROGRESS || errno == EWOULDBLOCK else { throw unavailable() }
+            guard errno == EINPROGRESS || errno == EWOULDBLOCK else {
+                throw socketError("Direct TCP connection", code: errno)
+            }
             var descriptor = pollfd(fd: fd, events: Int16(POLLOUT), revents: 0)
-            guard poll(&descriptor, 1, 1500) > 0 else { throw unavailable() }
+            let ready = poll(&descriptor, 1, 1500)
+            guard ready > 0 else {
+                throw socketError("Direct TCP connection", code: ready == 0 ? ETIMEDOUT : errno)
+            }
             var socketError: Int32 = 0
             var length = socklen_t(MemoryLayout<Int32>.size)
-            guard getsockopt(fd, SOL_SOCKET, SO_ERROR, &socketError, &length) == 0,
-                  socketError == 0 else { throw unavailable() }
+            guard getsockopt(fd, SOL_SOCKET, SO_ERROR, &socketError, &length) == 0 else {
+                throw Self.socketError("Direct TCP connection status", code: errno)
+            }
+            guard socketError == 0 else { throw Self.socketError("Direct TCP connection", code: socketError) }
         }
 
         var connection: OpaquePointer?
@@ -328,9 +316,17 @@ enum ClassicLockdownConnection {
         ])
     }
 
+    private static func socketError(_ stage: String, code: Int32) -> NSError {
+        NSError(domain: socketErrorDomain, code: Int(code), userInfo: [
+            NSLocalizedDescriptionKey: "\(stage) failed (OS error \(code)). Check that Wi-Fi or Personal Hotspot is enabled."
+        ])
+    }
+
     private static func ffiError(_ error: UnsafeMutablePointer<IdeviceFfiError>, message: String) -> NSError {
         let code = Int(error.pointee.code)
         idevice_error_free(error)
-        return NSError(domain: serviceErrorDomain, code: code, userInfo: [NSLocalizedDescriptionKey: message])
+        return NSError(domain: serviceErrorDomain, code: code, userInfo: [
+            NSLocalizedDescriptionKey: "\(message) (code \(code))"
+        ])
     }
 }
