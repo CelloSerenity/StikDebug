@@ -136,6 +136,11 @@ struct OnDevicePairingView: View {
                 if isLocal {
                     Label("Now used by StikDebug", systemImage: "checkmark.circle.fill")
                         .foregroundStyle(.green)
+                    if ClassicLockdownConnection.isSupported {
+                        Text("To connect without a VPN, connect the Loopback VPN once and select Create Lockdown Pairing in StikDebug Settings.")
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                    }
                 }
             }
             Section {

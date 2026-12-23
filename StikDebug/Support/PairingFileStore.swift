@@ -15,6 +15,7 @@ enum PairingFileStore {
     ]
 
     private static let legacyFileName = "rp_pairing_file.plist"
+    private static let mutationLock = NSLock()
 
     static var url: URL {
         URL.documentsDirectory.appendingPathComponent(fileName)
@@ -22,6 +23,8 @@ enum PairingFileStore {
 
     @discardableResult
     static func prepareURL(fileManager: FileManager = .default) -> URL {
+        mutationLock.lock()
+        defer { mutationLock.unlock() }
         let destination = url
         if !fileManager.fileExists(atPath: destination.path),
            fileManager.fileExists(atPath: legacyDocumentsURL.path) {
@@ -34,6 +37,8 @@ enum PairingFileStore {
     }
 
     static func replace(with sourceURL: URL, fileManager: FileManager = .default) throws {
+        mutationLock.lock()
+        defer { mutationLock.unlock() }
         let destination = url
         if sourceURL.standardizedFileURL != destination.standardizedFileURL {
             try replaceItem(at: destination, with: sourceURL, fileManager: fileManager)
@@ -57,11 +62,52 @@ enum PairingFileStore {
     }
 
     static func remove(fileManager: FileManager = .default) throws {
+        mutationLock.lock()
+        defer { mutationLock.unlock() }
         let destination = url
         removeLegacyCopies(fileManager: fileManager)
         if fileManager.fileExists(atPath: destination.path) {
             try fileManager.removeItem(at: destination)
         }
+    }
+
+    private static let classicPairingKeys: Set<String> = [
+        "DeviceCertificate", "HostPrivateKey", "HostCertificate", "RootPrivateKey", "RootCertificate",
+        "SystemBUID", "HostID", "EscrowBag", "WiFiMACAddress", "UDID"
+    ]
+
+    static func hasClassicPairing(at url: URL) -> Bool {
+        guard let data = try? Data(contentsOf: url),
+              let dictionary = try? PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any] else { return false }
+        return dictionary["HostID"] != nil
+    }
+
+    static func hasRemotePairing(at url: URL) -> Bool {
+        guard let data = try? Data(contentsOf: url),
+              let dictionary = try? PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any] else { return false }
+        return dictionary["public_key"] != nil
+    }
+
+    static func storeClassicPairing(_ data: Data, original: Data, at destination: URL) throws {
+        mutationLock.lock()
+        defer { mutationLock.unlock() }
+        guard var combined = try PropertyListSerialization.propertyList(from: original, format: nil) as? [String: Any],
+              let classic = try PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any] else {
+            throw CocoaError(.fileReadCorruptFile)
+        }
+        for key in classicPairingKeys {
+            combined[key] = classic[key]
+        }
+        let merged = try PropertyListSerialization.data(fromPropertyList: combined, format: .xml, options: 0)
+        let temporary = destination.deletingLastPathComponent().appendingPathComponent(UUID().uuidString + ".tmp")
+        let files = FileManager.default
+        defer { try? files.removeItem(at: temporary) }
+        guard files.createFile(atPath: temporary.path, contents: nil, attributes: [.posixPermissions: 0o600]) else {
+            throw CocoaError(.fileWriteUnknown)
+        }
+        try merged.write(to: temporary)
+        guard try Data(contentsOf: destination) == original else { throw CancellationError() }
+        _ = try files.replaceItemAt(destination, withItemAt: temporary, options: .usingNewMetadataOnly)
     }
 
     private static var directoryURL: URL {

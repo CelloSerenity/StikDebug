@@ -33,6 +33,8 @@ struct SettingsView: View {
     @State private var isShowingPairingFilePicker = false
     @State private var isShowingLoopbackVPNSetup = false
     @State private var isImportingFile = false
+    @State private var isRenewingLockdownPairing = false
+    @State private var importingLockdownPairing = false
     @State private var pairingImportMessage: (text: String, isError: Bool)?
     @State private var showDDIConfirmation = false
     @State private var isRedownloadingDDI = false
@@ -78,13 +80,36 @@ struct SettingsView: View {
                     }
 
                     Button {
+                        importingLockdownPairing = false
                         isShowingPairingFilePicker = true
                     } label: {
                         Label("Import Pairing File", systemImage: "doc.badge.plus")
                     }
-                    .disabled(isImportingFile)
+                    .disabled(isImportingFile || isRenewingLockdownPairing)
 
-                    if isImportingFile {
+                    if ClassicLockdownConnection.isSupported, DeviceConnectionContext.targetIPAddress == DeviceConnectionContext.defaultTargetIPAddress {
+                        Button(action: renewLockdownPairing) {
+                            Label(PairingFileStore.hasClassicPairing(at: PairingFileStore.url)
+                                  ? "Renew Lockdown Pairing" : "Create Lockdown Pairing", systemImage: "wifi")
+                        }
+                        .disabled(isImportingFile || isRenewingLockdownPairing || !PairingFileStore.hasRemotePairing(at: PairingFileStore.url))
+                        Button {
+                            importingLockdownPairing = true
+                            isShowingPairingFilePicker = true
+                        } label: {
+                            Label("Import Lockdown Pairing", systemImage: "doc.badge.plus")
+                        }
+                        .disabled(isImportingFile || isRenewingLockdownPairing || !PairingFileStore.hasRemotePairing(at: PairingFileStore.url))
+                    }
+
+                    if isRenewingLockdownPairing {
+                        HStack(spacing: 10) {
+                            ProgressView().controlSize(.small)
+                            Text("Creating Lockdown pairing…")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                    } else if isImportingFile {
                         HStack(spacing: 10) {
                             ProgressView()
                                 .controlSize(.small)
@@ -261,6 +286,11 @@ struct SettingsView: View {
             switch result {
             case .success(let urls):
                 guard let url = urls.first else { return }
+                if importingLockdownPairing {
+                    importingLockdownPairing = false
+                    importLockdownPairing(from: url)
+                    return
+                }
 
                 let fileManager = FileManager.default
                 isImportingFile = true
@@ -278,6 +308,7 @@ struct SettingsView: View {
                     schedulePairingStatusDismiss()
                 }
             case .failure(let error):
+                importingLockdownPairing = false
                 isImportingFile = false
                 pairingImportMessage = (String(localized: "Import failed: \(error.localizedDescription)"), true)
                 schedulePairingStatusDismiss()
@@ -314,6 +345,53 @@ struct SettingsView: View {
     }
 
     // MARK: - Business Logic
+
+    private func renewLockdownPairing() {
+        guard !isRenewingLockdownPairing, !isImportingFile else { return }
+        isRenewingLockdownPairing = true
+        pairingImportMessage = nil
+        let configuration = DeviceConnectionContext.Configuration()
+        Task { @MainActor in
+            defer { isRenewingLockdownPairing = false }
+            do {
+                try await Task.detached(priority: .userInitiated) {
+                    try JITEnableContext.shared.renewClassicPairing(configuration: configuration)
+                }.value
+                pairingImportMessage = (String(localized: "Lockdown pairing saved. Try connecting over Wi-Fi or Personal Hotspot without the Loopback VPN."), false)
+                TunnelManager.shared.restart()
+            } catch {
+                LogManager.shared.addErrorLog("Lockdown pairing creation failed (code \((error as NSError).code))")
+                let detail = error as NSError
+                pairingImportMessage = (detail.domain == ClassicLockdownConnection.errorDomain
+                    ? detail.localizedDescription
+                    : String(localized: "Could not create the Lockdown pairing. Connect the Loopback VPN, unlock the device, then try again. If pairing is refused, import a Classic pairing file made on a computer."), true)
+            }
+        }
+    }
+
+    private func importLockdownPairing(from source: URL) {
+        isImportingFile = true
+        pairingImportMessage = nil
+        let configuration = DeviceConnectionContext.Configuration()
+        Task { @MainActor in
+            defer { isImportingFile = false }
+            do {
+                try await Task.detached(priority: .userInitiated) {
+                    let accessing = source.startAccessingSecurityScopedResource()
+                    defer { if accessing { source.stopAccessingSecurityScopedResource() } }
+                    let data = try Data(contentsOf: source)
+                    try JITEnableContext.shared.importClassicPairing(data, configuration: configuration)
+                }.value
+                pairingImportMessage = (String(localized: "Lockdown pairing saved. You can disconnect the Loopback VPN while using Wi-Fi or Personal Hotspot."), false)
+                TunnelManager.shared.restart()
+            } catch {
+                let detail = error as NSError
+                pairingImportMessage = (detail.domain == ClassicLockdownConnection.errorDomain
+                    ? detail.localizedDescription
+                    : String(localized: "Could not import the Lockdown pairing. Make sure it belongs to this device and connect to Wi-Fi or enable Personal Hotspot."), true)
+            }
+        }
+    }
 
     private func openAppFolder() {
         guard let documentsURL = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first else { return }

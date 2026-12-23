@@ -10,6 +10,15 @@ import Foundation
 enum DeviceConnectionContext {
     static let defaultTargetIPAddress = "10.7.0.1"
 
+    enum Transport {
+        case remotePairing
+        case classicLockdown
+        case remotePairingWithExpiredClassic
+
+        var usesClassicLockdown: Bool { self == .classicLockdown }
+        var needsClassicRenewal: Bool { self == .remotePairingWithExpiredClassic }
+    }
+
     struct Configuration: Equatable {
         let targetIPAddress: String
         let portOverride: String

@@ -928,46 +928,20 @@ func simulate_location(_ deviceIP: String, _ latitude: Double, _ longitude: Doub
         }
     }
 
-    var address = sockaddr_in()
-    address.sin_family = sa_family_t(AF_INET)
-    address.sin_port = in_port_t(RemotePairingPortResolver.resolve(targetIPAddress: deviceIP)).bigEndian
-
-    let inetResult = deviceIP.withCString { inet_pton(AF_INET, $0, &address.sin_addr) }
-    guard inetResult == 1 else {
+    let configuration = DeviceConnectionContext.Configuration()
+    guard configuration.targetIPAddress == deviceIP, configuration.pairingFileURL.path == pairingFile else {
         return LocationSimulationStatus.invalidIP
     }
 
-    var pairingHandle: OpaquePointer?
-    let pairingError = pairingFile.withCString { rp_pairing_file_read($0, &pairingHandle) }
-    if let pairingError {
-        idevice_error_free(pairingError)
-        return LocationSimulationStatus.pairingRead
-    }
-
-    guard let pairingHandle else {
-        return LocationSimulationStatus.pairingRead
-    }
-
-    defer { rp_pairing_file_free(pairingHandle) }
-
-    let providerError = withUnsafePointer(to: &address) { pointer in
-        pointer.withMemoryRebound(to: sockaddr.self, capacity: 1) {
-            tunnel_create_rppairing(
-                $0,
-                socklen_t(MemoryLayout<sockaddr_in>.stride),
-                "StikDebugLocation",
-                pairingHandle,
-                nil,
-                nil,
-                &LocationSimulationState.adapter,
-                &LocationSimulationState.handshake
-            )
-        }
-    }
-
-    if let providerError {
-        idevice_error_free(providerError)
+    let transport: DeviceConnectionContext.Transport
+    do {
+        let tunnel = try JITEnableContext.shared.openLocationTunnel(configuration: configuration)
+        LocationSimulationState.adapter = tunnel.adapter
+        LocationSimulationState.handshake = tunnel.handshake
+        transport = tunnel.transport
+    } catch {
         LocationSimulationState.cleanup()
+        LogManager.shared.addErrorLog(error.localizedDescription)
         return LocationSimulationStatus.providerCreate
     }
 
@@ -1005,9 +979,11 @@ func simulate_location(_ deviceIP: String, _ latitude: Double, _ longitude: Doub
         return LocationSimulationStatus.locationSet
     }
 
-    DeviceConnectionContext.recordSuccessfulLoopbackConnection(to: deviceIP)
+    if !transport.usesClassicLockdown {
+        DeviceConnectionContext.recordSuccessfulLoopbackConnection(to: deviceIP)
+    }
     let conditions = deviceIP == DeviceConnectionContext.defaultTargetIPAddress ? ConnectionDiagnostics.networkConditions() : nil
-    let notice = ConnectionDiagnostics.connectedNotice(targetIP: deviceIP, conditions: conditions)
+    let notice = ConnectionDiagnostics.connectedNotice(targetIP: deviceIP, conditions: conditions, transport: transport)
     NotificationCenter.default.post(name: .locationTunnelConnected, object: notice)
     return LocationSimulationStatus.ok
 }

@@ -32,6 +32,24 @@ final class TunnelManager: ObservableObject {
         }
     }
 
+    func classicPairingRejected(_ error: NSError, configuration: DeviceConnectionContext.Configuration) {
+        runOnMain {
+            guard !self.isStarting, self.isConnected,
+                  self.connectedConfiguration == configuration, configuration == .init() else { return }
+            self.finishStart(.failure(error), targetIP: configuration.targetIPAddress,
+                             diagnosis: ConnectionDiagnosis(problem: .classicPairingExpired, isLocal: true), showErrorUI: false)
+        }
+    }
+
+    func classicPairingNeedsRenewal(configuration: DeviceConnectionContext.Configuration) {
+        runOnMain {
+            guard !self.isStarting, self.isConnected,
+                  self.connectedConfiguration == configuration, configuration == .init() else { return }
+            self.setConnectionNotice(ConnectionDiagnostics.connectedNotice(targetIP: configuration.targetIPAddress,
+                conditions: nil, transport: .remotePairingWithExpiredClassic), persistent: true)
+        }
+    }
+
     func restart() {
         runOnMain {
             self.setConnectionNotice(nil)
@@ -77,14 +95,16 @@ final class TunnelManager: ObservableObject {
             let diagnosis: ConnectionDiagnosis?
             let notice: String?
             let settingsChanged: Bool
+            let transport: DeviceConnectionContext.Transport
             do {
-                try JITEnableContext.shared.startTunnel(configuration: configuration)
+                transport = try JITEnableContext.shared.startTunnel(configuration: configuration)
                 result = .success(())
                 diagnosis = nil
                 settingsChanged = false
                 let conditions = targetIP == DeviceConnectionContext.defaultTargetIPAddress ? ConnectionDiagnostics.networkConditions() : nil
-                notice = ConnectionDiagnostics.connectedNotice(targetIP: targetIP, conditions: conditions)
+                notice = ConnectionDiagnostics.connectedNotice(targetIP: targetIP, conditions: conditions, transport: transport)
             } catch {
+                transport = .remotePairing
                 result = .failure(error as NSError)
                 settingsChanged = error is CancellationError
                 diagnosis = settingsChanged ? nil : ConnectionDiagnostics.diagnose(error as NSError, targetIP: targetIP)
@@ -112,7 +132,8 @@ final class TunnelManager: ObservableObject {
                         self.connectedConfiguration = configuration
                         self.connectionID = UUID()
                     }
-                    self.finishStart(result, targetIP: targetIP, diagnosis: diagnosis, notice: notice, showErrorUI: showErrorUI)
+                    self.finishStart(result, targetIP: targetIP, diagnosis: diagnosis, notice: notice,
+                                     transport: transport, showErrorUI: showErrorUI)
                 }
             }
         }
@@ -137,7 +158,7 @@ final class TunnelManager: ObservableObject {
     }
 
     private func finishStart(_ result: Result<Void, NSError>, targetIP: String, diagnosis: ConnectionDiagnosis?,
-                             notice: String? = nil, showErrorUI: Bool) {
+                             notice: String? = nil, transport: DeviceConnectionContext.Transport = .remotePairing, showErrorUI: Bool) {
         isRetrying = false
         isStarting = false
         if restartPending {
@@ -148,12 +169,14 @@ final class TunnelManager: ObservableObject {
 
         switch result {
         case .success:
-            DeviceConnectionContext.recordSuccessfulLoopbackConnection(to: targetIP)
+            if !transport.usesClassicLockdown {
+                DeviceConnectionContext.recordSuccessfulLoopbackConnection(to: targetIP)
+            }
             lastError = nil
             lastDiagnosis = nil
             hasConnectedThisSession = true
             isConnected = true
-            setConnectionNotice(notice)
+            setConnectionNotice(notice, persistent: transport.needsClassicRenewal)
             LogManager.shared.addInfoLog("Tunnel connected successfully")
             MountingProgress.shared.pubMount()
         case .failure(let error):
@@ -180,11 +203,11 @@ final class TunnelManager: ObservableObject {
                     showErrorUI: showErrorUI)
     }
 
-    private func setConnectionNotice(_ notice: String?) {
+    private func setConnectionNotice(_ notice: String?, persistent: Bool = false) {
         noticeDismissal?.cancel()
         noticeDismissal = nil
         connectionNotice = notice
-        guard notice != nil else { return }
+        guard notice != nil, !persistent else { return }
         let dismissal = DispatchWorkItem { [weak self] in
             self?.connectionNotice = nil
         }

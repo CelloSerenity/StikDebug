@@ -5,6 +5,7 @@ import Network
 struct ConnectionDiagnosis: Equatable {
     enum Problem {
         case pairingFile, invalidAddress, pairingRejected, deviceLocked, developerMode
+        case classicPairingExpired, classicConnectionUnavailable
         case developerService, cellular, networkUnavailable, noVPN, vpnUnresponsive, loopbackInterrupted, serviceUnreachable, connectionRefused, unknown
     }
 
@@ -16,6 +17,8 @@ struct ConnectionDiagnosis: Equatable {
         case .pairingFile: return String(localized: "Pairing file unavailable")
         case .invalidAddress: return String(localized: "Invalid target address")
         case .pairingRejected: return String(localized: "Pairing file rejected")
+        case .classicPairingExpired: return String(localized: "Lockdown pairing expired")
+        case .classicConnectionUnavailable: return String(localized: "Lockdown connection unavailable")
         case .deviceLocked: return String(localized: "Device is locked")
         case .developerMode: return String(localized: "Developer Mode is off")
         case .developerService: return String(localized: "Developer service unavailable")
@@ -32,7 +35,8 @@ struct ConnectionDiagnosis: Equatable {
 
     var systemImage: String {
         switch problem {
-        case .pairingFile, .pairingRejected: return "doc.badge.plus"
+        case .pairingFile, .pairingRejected, .classicPairingExpired: return "doc.badge.plus"
+        case .classicConnectionUnavailable: return "wifi.slash"
         case .invalidAddress: return "network"
         case .deviceLocked: return "lock.fill"
         case .developerMode: return "hammer.fill"
@@ -46,7 +50,10 @@ struct ConnectionDiagnosis: Equatable {
 
     var hasSimpleError: Bool { problem != .unknown }
 
-    var canConnectVPN: Bool { isLocal && (problem == .noVPN || problem == .vpnUnresponsive) }
+    var canConnectVPN: Bool {
+        isLocal && (problem == .noVPN || problem == .vpnUnresponsive ||
+            (problem == .classicPairingExpired && PairingFileStore.hasRemotePairing(at: PairingFileStore.url)))
+    }
 
     var detectedSummary: String? {
         switch problem {
@@ -67,6 +74,16 @@ struct ConnectionDiagnosis: Equatable {
             return String(localized: "Generate and place a new pairing file using iloader.")
         case .invalidAddress:
             return String(localized: "Check Target Device IP in Settings. Enter an IPv4 address such as 10.7.0.1.")
+        case .classicPairingExpired:
+            if PairingFileStore.hasRemotePairing(at: PairingFileStore.url) {
+                return String(localized: "Connect the Loopback VPN, then renew the Lockdown pairing in StikDebug Settings.")
+            }
+            if #available(iOS 27.0, *) {
+                return String(localized: "Connect the Loopback VPN, pair this device in Settings, then create a new Lockdown pairing.")
+            }
+            return String(localized: "Generate and place a new Lockdown pairing file using iloader.")
+        case .classicConnectionUnavailable:
+            return String(localized: "Connect to Wi-Fi or enable Personal Hotspot, then try again.")
         case .deviceLocked:
             return String(localized: "Unlock the target device and try again.")
         case .developerMode:
@@ -133,6 +150,17 @@ enum ConnectionDiagnostics {
     }
 
     static func knownProblem(_ error: NSError) -> ConnectionDiagnosis.Problem? {
+        if error.domain == ClassicLockdownConnection.errorDomain {
+            return error.code == ClassicLockdownConnection.rejectedPairingCode ? .classicPairingExpired : .classicConnectionUnavailable
+        }
+        if error.domain == ClassicLockdownConnection.serviceErrorDomain {
+            switch error.code {
+            case 23, 32: return .deviceLocked
+            case 24: return .developerMode
+            case 21, 29: return .developerService
+            default: return .classicConnectionUnavailable
+            }
+        }
         let stage = error.userInfo["ConnectionStage"] as? String
         let detail = error.localizedDescription.lowercased()
         if detail.contains("plist") && detail.contains("missing field") && detail.contains("public_key") {
@@ -192,7 +220,12 @@ enum ConnectionDiagnostics {
         return ConnectionDiagnosis(problem: problem, isLocal: isLocal)
     }
 
-    static func connectedNotice(targetIP: String, conditions: NetworkConditions?) -> String? {
+    static func connectedNotice(targetIP: String, conditions: NetworkConditions?,
+                                transport: DeviceConnectionContext.Transport = .remotePairing) -> String? {
+        if transport.needsClassicRenewal {
+            return String(localized: "Lockdown pairing expired. Renew it in Settings to connect without the Loopback VPN.")
+        }
+        if transport.usesClassicLockdown { return String(localized: "Connected using Lockdown pairing.") }
         guard targetIP == DeviceConnectionContext.defaultTargetIPAddress,
               let conditions, !conditions.wifi, !conditions.cellular else { return nil }
         return String(localized: "Connected over Airplane Mode. You can now disable Airplane Mode if you wish, StikDebug will remain connected.")

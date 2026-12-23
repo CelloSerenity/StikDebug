@@ -281,6 +281,7 @@ final class JITEnableContext {
     private struct TunnelHandles {
         var adapter: OpaquePointer?
         var handshake: OpaquePointer?
+        var transport: DeviceConnectionContext.Transport = .remotePairing
 
         mutating func free() {
             if let handshake {
@@ -306,6 +307,7 @@ final class JITEnableContext {
         let configuration: DeviceConnectionContext.Configuration
         let completion = DispatchGroup()
         var error: Error?
+        var transport: DeviceConnectionContext.Transport = .remotePairing
 
         init(configuration: DeviceConnectionContext.Configuration) {
             self.configuration = configuration
@@ -471,6 +473,33 @@ final class JITEnableContext {
     }
 
     private func openLocalTunnel(hostname: String, configuration: DeviceConnectionContext.Configuration) throws -> TunnelHandles {
+        var rejectedClassicPairing: NSError?
+        if ClassicLockdownConnection.isSupported,
+           configuration.targetIPAddress == DeviceConnectionContext.defaultTargetIPAddress,
+           PairingFileStore.hasClassicPairing(at: configuration.pairingFileURL) {
+            guard configuration == .init() else { throw CancellationError() }
+            do {
+                let direct = try ClassicLockdownConnection.createTunnel(pairingFileURL: configuration.pairingFileURL)
+                var tunnel = TunnelHandles(adapter: direct.adapter, handshake: direct.handshake, transport: .classicLockdown)
+                guard configuration == .init() else {
+                    tunnel.free()
+                    throw CancellationError()
+                }
+                return tunnel
+            } catch {
+                let failure = error as NSError
+                if failure.domain == ClassicLockdownConnection.errorDomain, failure.code == ClassicLockdownConnection.rejectedPairingCode {
+                    rejectedClassicPairing = failure
+                }
+                if error is CancellationError ||
+                    !PairingFileStore.hasRemotePairing(at: configuration.pairingFileURL) {
+                    if let rejectedClassicPairing {
+                        TunnelManager.shared.classicPairingRejected(rejectedClassicPairing, configuration: configuration)
+                    }
+                    throw error
+                }
+            }
+        }
         var retries = 0
         while true {
             guard configuration == .init() else { throw CancellationError() }
@@ -480,7 +509,13 @@ final class JITEnableContext {
             } catch {
                 guard let delay = ConnectionDiagnostics.loopbackRetryDelay(
                     for: error as NSError, targetIP: configuration.targetIPAddress, retries: retries
-                ) else { throw error }
+                ) else {
+                    if let rejectedClassicPairing {
+                        TunnelManager.shared.classicPairingRejected(rejectedClassicPairing, configuration: configuration)
+                        throw rejectedClassicPairing
+                    }
+                    throw error
+                }
                 retries += 1
                 Thread.sleep(forTimeInterval: delay)
                 continue
@@ -489,11 +524,16 @@ final class JITEnableContext {
                 tunnel.free()
                 throw CancellationError()
             }
+            if rejectedClassicPairing != nil {
+                tunnel.transport = .remotePairingWithExpiredClassic
+                TunnelManager.shared.classicPairingNeedsRenewal(configuration: configuration)
+            }
             return tunnel
         }
     }
 
-    func startTunnel(configuration: DeviceConnectionContext.Configuration = .init()) throws {
+    @discardableResult
+    func startTunnel(configuration: DeviceConnectionContext.Configuration = .init()) throws -> DeviceConnectionContext.Transport {
         let deadline = DispatchTime.now() + .seconds(20)
         tunnelLock.lock()
         while let pending = tunnelAttempt {
@@ -503,7 +543,7 @@ final class JITEnableContext {
             }
             if pending.configuration == configuration {
                 if let error = pending.error { throw error }
-                return
+                return pending.transport
             }
             tunnelLock.lock()
         }
@@ -521,6 +561,7 @@ final class JITEnableContext {
 
         do {
             let tunnel = try openLocalTunnel(hostname: "StikDebug", configuration: configuration)
+            attempt.transport = tunnel.transport
             tunnelLock.lock()
             if let handshake { rsd_handshake_free(handshake) }
             if let adapter { adapter_free(adapter) }
@@ -529,10 +570,50 @@ final class JITEnableContext {
             tunnelConfiguration = configuration
             connectedDeveloperDiskImage = nil
             tunnelLock.unlock()
+            return tunnel.transport
         } catch {
             attempt.error = error
             throw error
         }
+    }
+
+    func renewClassicPairing(configuration: DeviceConnectionContext.Configuration) throws {
+        guard ClassicLockdownConnection.isSupported,
+              configuration.targetIPAddress == DeviceConnectionContext.defaultTargetIPAddress,
+              PairingFileStore.hasRemotePairing(at: configuration.pairingFileURL) else {
+            throw makeError("A local Remote Pairing file is required. Pair this device first.")
+        }
+        let original = try Data(contentsOf: configuration.pairingFileURL)
+        guard configuration == .init() else { throw CancellationError() }
+        var tunnel = try createTunnel(hostname: "StikDebug", configuration: configuration)
+        defer { tunnel.free() }
+        guard let adapter = tunnel.adapter, let handshake = tunnel.handshake else {
+            throw makeError("Could not open the Remote Pairing tunnel.")
+        }
+        let pairing = try ClassicLockdownConnection.pair(adapter: adapter, handshake: handshake)
+        guard configuration == .init() else { throw CancellationError() }
+        try PairingFileStore.storeClassicPairing(pairing, original: original, at: configuration.pairingFileURL)
+    }
+
+    func importClassicPairing(_ pairing: Data, configuration: DeviceConnectionContext.Configuration) throws {
+        guard ClassicLockdownConnection.isSupported,
+              configuration.targetIPAddress == DeviceConnectionContext.defaultTargetIPAddress,
+              PairingFileStore.hasRemotePairing(at: configuration.pairingFileURL) else {
+            throw makeError("A local Remote Pairing file is required. Pair this device first.")
+        }
+        let original = try Data(contentsOf: configuration.pairingFileURL)
+        guard configuration == .init() else { throw CancellationError() }
+        let tunnel = try ClassicLockdownConnection.createTunnel(pairingData: pairing)
+        rsd_handshake_free(tunnel.handshake)
+        adapter_free(tunnel.adapter)
+        guard configuration == .init() else { throw CancellationError() }
+        try PairingFileStore.storeClassicPairing(pairing, original: original, at: configuration.pairingFileURL)
+    }
+
+    func openLocationTunnel(configuration: DeviceConnectionContext.Configuration)
+        throws -> (adapter: OpaquePointer?, handshake: OpaquePointer?, transport: DeviceConnectionContext.Transport) {
+        let tunnel = try openLocalTunnel(hostname: "StikDebugLocation", configuration: configuration)
+        return (tunnel.adapter, tunnel.handshake, tunnel.transport)
     }
 
     func ensureTunnel() throws {
