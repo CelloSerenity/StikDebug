@@ -5,8 +5,24 @@
 
 import Foundation
 import UniformTypeIdentifiers
+import idevice
 
 enum PairingFileStore {
+    enum Kind: Equatable {
+        case lockdown, remotePairing, dual
+
+        var hasClassicPairing: Bool { self != .remotePairing }
+        var hasRemotePairing: Bool { self != .lockdown }
+
+        var importMessage: String {
+            switch self {
+            case .lockdown: return "Lockdown pairing imported successfully."
+            case .remotePairing: return "RPPairing imported successfully."
+            case .dual: return "Dual pairing imported successfully."
+            }
+        }
+    }
+
     static let fileName = "pairingFile.plist"
     static let supportedContentTypes: [UTType] = [
         UTType(filenameExtension: "mobiledevicepairing", conformingTo: .data)!,
@@ -46,7 +62,8 @@ enum PairingFileStore {
         removeLegacyCopies(fileManager: fileManager)
     }
 
-    static func importFromPicker(_ sourceURL: URL, fileManager: FileManager = .default) throws {
+    @discardableResult
+    static func importFromPicker(_ sourceURL: URL, fileManager: FileManager = .default) throws -> Kind {
         let accessing = sourceURL.startAccessingSecurityScopedResource()
         defer {
             if accessing {
@@ -57,8 +74,28 @@ enum PairingFileStore {
         guard fileManager.fileExists(atPath: sourceURL.path) else {
             throw CocoaError(.fileNoSuchFile)
         }
+        guard let kind = kind(at: sourceURL) else { throw CocoaError(.fileReadCorruptFile) }
+        if kind.hasClassicPairing {
+            var pairing: OpaquePointer?
+            if let error = idevice_pairing_file_read(sourceURL.path, &pairing) {
+                idevice_error_free(error)
+                throw CocoaError(.fileReadCorruptFile)
+            }
+            guard let pairing else { throw CocoaError(.fileReadCorruptFile) }
+            idevice_pairing_file_free(pairing)
+        }
+        if kind.hasRemotePairing {
+            var pairing: OpaquePointer?
+            if let error = rp_pairing_file_read(sourceURL.path, &pairing) {
+                idevice_error_free(error)
+                throw CocoaError(.fileReadCorruptFile)
+            }
+            guard let pairing else { throw CocoaError(.fileReadCorruptFile) }
+            rp_pairing_file_free(pairing)
+        }
 
         try replace(with: sourceURL, fileManager: fileManager)
+        return kind
     }
 
     static func remove(fileManager: FileManager = .default) throws {
@@ -76,16 +113,19 @@ enum PairingFileStore {
         "SystemBUID", "HostID", "EscrowBag", "WiFiMACAddress", "UDID"
     ]
 
-    static func hasClassicPairing(at url: URL) -> Bool {
+    static func kind(at url: URL) -> Kind? {
         guard let data = try? Data(contentsOf: url),
-              let dictionary = try? PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any] else { return false }
-        return dictionary["HostID"] != nil
+              let dictionary = try? PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any] else { return nil }
+        switch (dictionary["HostID"] != nil, dictionary["public_key"] != nil) {
+        case (true, true): return .dual
+        case (true, false): return .lockdown
+        case (false, true): return .remotePairing
+        case (false, false): return nil
+        }
     }
 
     static func hasRemotePairing(at url: URL) -> Bool {
-        guard let data = try? Data(contentsOf: url),
-              let dictionary = try? PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any] else { return false }
-        return dictionary["public_key"] != nil
+        kind(at: url)?.hasRemotePairing == true
     }
 
     static func storeClassicPairing(_ data: Data, original: Data, at destination: URL) throws {

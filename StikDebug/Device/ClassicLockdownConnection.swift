@@ -6,9 +6,11 @@ enum ClassicLockdownConnection {
     static let errorDomain = "StikDebug.ClassicLockdown"
     static let serviceErrorDomain = "StikDebug.LockdownService"
     static let socketErrorDomain = "StikDebug.LockdownSocket"
+    static let developerTunnelErrorDomain = "StikDebug.LockdownDeveloperTunnel"
     static let rejectedPairingCode = 1
     static let unavailableCode = 2
     private static let interruptedAuthenticationCode = 3
+    static let networkUnavailableCode = 4
 
     static var isSupported: Bool {
         if #available(iOS 26.4, *) {
@@ -19,7 +21,7 @@ enum ClassicLockdownConnection {
 
     static func diagnosticMessage(for error: Error) -> String? {
         let detail = error as NSError
-        guard [errorDomain, serviceErrorDomain, socketErrorDomain].contains(detail.domain) else { return nil }
+        guard [errorDomain, serviceErrorDomain, socketErrorDomain, developerTunnelErrorDomain].contains(detail.domain) else { return nil }
         return detail.localizedDescription
     }
 
@@ -40,17 +42,21 @@ enum ClassicLockdownConnection {
         defer { idevice_pairing_file_free(pairing) }
 
         let addresses = interfaceAddresses()
-        guard !addresses.isEmpty else { throw unavailable() }
+        guard !addresses.isEmpty else { throw networkUnavailable() }
 
         var lastError: Error = unavailable()
+        var developerTunnelError: Error?
         var interruptedAuthenticationCount = 0
         for address in addresses {
             for bindSource in [false, true] {
                 do {
                     return try createTunnel(pairing: pairing, address: address, bindSource: bindSource)
                 } catch {
+                    if (error as NSError).domain == developerTunnelErrorDomain {
+                        developerTunnelError = error
+                    }
                     if (error as NSError).domain == errorDomain, (error as NSError).code == rejectedPairingCode {
-                        throw error
+                        throw developerTunnelError ?? error
                     }
                     if (error as NSError).domain == errorDomain, (error as NSError).code == interruptedAuthenticationCode {
                         interruptedAuthenticationCount += 1
@@ -59,6 +65,8 @@ enum ClassicLockdownConnection {
                 }
             }
         }
+        if interfaceAddresses().isEmpty { throw networkUnavailable() }
+        if let developerTunnelError { throw developerTunnelError }
         if interruptedAuthenticationCount >= 2 { throw rejectedPairing() }
         throw lastError
     }
@@ -98,6 +106,9 @@ enum ClassicLockdownConnection {
     private static func pair(lockdown: OpaquePointer, hostID: String, systemBUID: String) throws -> Data {
         var pairing: OpaquePointer?
         if let error = lockdownd_pair(lockdown, hostID, systemBUID, "StikDebug", &pairing) {
+            if error.pointee.code == 18 {
+                throw ffiError(error, message: "iOS refused Lockdown pairing creation over Remote Pairing. Create a Lockdown pairing on a computer and import it in Settings.")
+            }
             throw ffiError(error, message: "Could not create a Lockdown pairing through Remote Pairing. Unlock the device and approve any pairing prompt.")
         }
         guard let pairing else { throw unavailable() }
@@ -143,24 +154,17 @@ enum ClassicLockdownConnection {
             throw ffiError(error, message: "Could not authenticate the Lockdown session.")
         }
 
-        var port: UInt16 = 0
-        var usesSSL = false
-        if let error = lockdownd_start_service(lockdown, "com.apple.internal.devicecompute.CoreDeviceProxy", &port, &usesSSL) {
-            throw ffiError(error, message: "Could not start CoreDeviceProxy over Lockdown.")
+        do {
+            return try createDeveloperTunnel(lockdown: lockdown, pairing: pairing, address: address, bindSource: bindSource)
+        } catch {
+            throw NSError(domain: developerTunnelErrorDomain, code: (error as NSError).code, userInfo: [
+                NSLocalizedDescriptionKey: diagnosticMessage(for: error) ?? "Could not establish the Lockdown developer tunnel."
+            ])
         }
-        guard port != 0 else { throw unavailable() }
+    }
 
-        let service = try openSocket(port: port, address: address, bindSource: bindSource)
-        if usesSSL, let error = idevice_start_session(service, pairing, false) {
-            idevice_free(service)
-            throw ffiError(error, message: "Could not authenticate CoreDeviceProxy.")
-        }
-
-        var proxy: OpaquePointer?
-        if let error = core_device_proxy_new(service, &proxy) {
-            throw ffiError(error, message: "Could not open CoreDeviceProxy.")
-        }
-        guard let proxy else { throw unavailable() }
+    private static func createDeveloperTunnel(lockdown: OpaquePointer, pairing: OpaquePointer, address: String, bindSource: Bool) throws -> (adapter: OpaquePointer, handshake: OpaquePointer) {
+        let proxy = try connectCoreDeviceProxy(lockdown: lockdown, pairing: pairing, address: address, bindSource: bindSource)
         var rsdPort: UInt16 = 0
         if let error = core_device_proxy_get_server_rsd_port(proxy, &rsdPort) {
             core_device_proxy_free(proxy)
@@ -188,6 +192,49 @@ enum ClassicLockdownConnection {
             adapter_free(adapter)
             throw error
         }
+    }
+
+    private static func connectCoreDeviceProxy(lockdown: OpaquePointer, pairing: OpaquePointer, address: String, bindSource: Bool) throws -> OpaquePointer {
+        var lastError: Error = unavailable()
+        var handshakeError: Error?
+        for bindLoopback in [false, true] {
+            var port: UInt16 = 0
+            var usesSSL = false
+            if let error = lockdownd_start_service(lockdown, "com.apple.internal.devicecompute.CoreDeviceProxy", &port, &usesSSL) {
+                let detail = ffiError(error, message: "Could not start CoreDeviceProxy over Lockdown.")
+                throw handshakeError ?? detail
+            }
+            guard port != 0 else { throw handshakeError ?? unavailable() }
+
+            do {
+                let service = try openSocket(port: port, address: address, bindSource: bindLoopback && bindSource, bindLoopback: bindLoopback)
+                if usesSSL, let error = idevice_start_session(service, pairing, false) {
+                    idevice_free(service)
+                    throw ffiError(error, message: "Could not authenticate CoreDeviceProxy.")
+                }
+
+                var proxy: OpaquePointer?
+                if let error = core_device_proxy_new(service, &proxy) {
+                    let description = error.pointee.message.map { String(cString: $0).lowercased() } ?? ""
+                    let message: String
+                    if description.contains("connection reset") || description.contains("broken pipe") || description.contains("early eof") || description.contains("unexpected eof") {
+                        message = "The device closed the CoreDeviceProxy tunnel during its handshake."
+                    } else if description.contains("timed out") || description.contains("timeout") {
+                        message = "The CoreDeviceProxy tunnel handshake timed out."
+                    } else {
+                        message = "CoreDeviceProxy tunnel handshake failed."
+                    }
+                    let detail = ffiError(error, message: message)
+                    handshakeError = detail
+                    throw detail
+                }
+                guard let proxy else { throw unavailable() }
+                return proxy
+            } catch {
+                lastError = error
+            }
+        }
+        throw handshakeError ?? lastError
     }
 
     private static func verifiedLockdownConnection(address: String, bindSource: Bool) throws -> OpaquePointer {
@@ -221,6 +268,7 @@ enum ClassicLockdownConnection {
                   let name = entry.pointee.ifa_name,
                   ["en0", "bridge100"].contains(String(cString: name)) else { continue }
             var ip = address.withMemoryRebound(to: sockaddr_in.self, capacity: 1) { $0.pointee.sin_addr }
+            guard ip.s_addr != 0 else { continue }
             var buffer = [CChar](repeating: 0, count: Int(INET_ADDRSTRLEN))
             guard inet_ntop(AF_INET, &ip, &buffer, socklen_t(buffer.count)) != nil else { continue }
             let value = String(cString: buffer)
@@ -231,21 +279,23 @@ enum ClassicLockdownConnection {
 
     // The local transport uses the two verified socket forms documented by ldprobe.
     // Lockdown still authenticates every service session with the Classic pairing record.
-    private static func openSocket(port: UInt16, address: String, bindSource: Bool) throws -> OpaquePointer {
+    private static func openSocket(port: UInt16, address: String, bindSource: Bool, bindLoopback: Bool = true) throws -> OpaquePointer {
         let fd = socket(AF_INET6, SOCK_STREAM, 0)
         guard fd >= 0 else { throw socketError("Socket creation", code: errno) }
         defer { close(fd) } // idevice_from_fd duplicates the descriptor.
 
         var disableIPv6Only: Int32 = 0
         var noSigPipe: Int32 = 1
-        var interface = if_nametoindex("lo0")
-        guard interface != 0 else { throw socketError("Loopback interface lookup", code: ENODEV) }
         guard setsockopt(fd, IPPROTO_IPV6, IPV6_V6ONLY, &disableIPv6Only, socklen_t(MemoryLayout<Int32>.size)) == 0,
               setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &noSigPipe, socklen_t(MemoryLayout<Int32>.size)) == 0 else {
             throw socketError("Socket configuration", code: errno)
         }
-        guard setsockopt(fd, IPPROTO_IPV6, IPV6_BOUND_IF, &interface, socklen_t(MemoryLayout<UInt32>.size)) == 0 else {
-            throw socketError("Interface binding", code: errno)
+        if bindLoopback {
+            var interface = if_nametoindex("lo0")
+            guard interface != 0 else { throw socketError("Loopback interface lookup", code: ENODEV) }
+            guard setsockopt(fd, IPPROTO_IPV6, IPV6_BOUND_IF, &interface, socklen_t(MemoryLayout<UInt32>.size)) == 0 else {
+                throw socketError("Interface binding", code: errno)
+            }
         }
 
         func mappedAddress(_ ip: String, port: UInt16) throws -> sockaddr_in6 {
@@ -316,6 +366,12 @@ enum ClassicLockdownConnection {
         ])
     }
 
+    private static func networkUnavailable() -> NSError {
+        NSError(domain: errorDomain, code: networkUnavailableCode, userInfo: [
+            NSLocalizedDescriptionKey: "Connect to Wi-Fi or enable Personal Hotspot, then try again."
+        ])
+    }
+
     private static func socketError(_ stage: String, code: Int32) -> NSError {
         NSError(domain: socketErrorDomain, code: Int(code), userInfo: [
             NSLocalizedDescriptionKey: "\(stage) failed (OS error \(code)). Check that Wi-Fi or Personal Hotspot is enabled."
@@ -324,9 +380,11 @@ enum ClassicLockdownConnection {
 
     private static func ffiError(_ error: UnsafeMutablePointer<IdeviceFfiError>, message: String) -> NSError {
         let code = Int(error.pointee.code)
+        let subcode = error.pointee.sub_code
         idevice_error_free(error)
+        let errorCode = subcode == 0 ? "code \(code)" : "code \(code), subcode \(subcode)"
         return NSError(domain: serviceErrorDomain, code: code, userInfo: [
-            NSLocalizedDescriptionKey: "\(message) (code \(code))"
+            NSLocalizedDescriptionKey: "\(message) (\(errorCode))"
         ])
     }
 }

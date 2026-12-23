@@ -354,8 +354,8 @@ struct DeviceInfoView: View {
 
     private func importPairing(from src: URL) {
         do {
-            try PairingFileStore.importFromPicker(src)
-            notify("Pairing File Added", "Your device is ready. Tap Reload to fetch info.")
+            let kind = try PairingFileStore.importFromPicker(src)
+            notify("Pairing File Added", kind.importMessage)
             mgr.initAndLoad()
         } catch {
             fail("Import Failed", error.localizedDescription)

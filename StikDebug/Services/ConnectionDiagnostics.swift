@@ -5,7 +5,7 @@ import Network
 struct ConnectionDiagnosis: Equatable {
     enum Problem {
         case pairingFile, invalidAddress, pairingRejected, deviceLocked, developerMode
-        case classicPairingExpired, classicConnectionUnavailable
+        case classicPairingExpired, classicConnectionUnavailable, classicTunnelUnavailable, classicNetworkUnavailable
         case developerService, cellular, networkUnavailable, noVPN, vpnUnresponsive, loopbackInterrupted, serviceUnreachable, connectionRefused, unknown
     }
 
@@ -19,6 +19,8 @@ struct ConnectionDiagnosis: Equatable {
         case .pairingRejected: return String(localized: "Pairing file rejected")
         case .classicPairingExpired: return String(localized: "Lockdown pairing expired")
         case .classicConnectionUnavailable: return String(localized: "Lockdown connection unavailable")
+        case .classicTunnelUnavailable: return String(localized: "Lockdown tunnel unavailable")
+        case .classicNetworkUnavailable: return String(localized: "Wi-Fi or Personal Hotspot required")
         case .deviceLocked: return String(localized: "Device is locked")
         case .developerMode: return String(localized: "Developer Mode is off")
         case .developerService: return String(localized: "Developer service unavailable")
@@ -36,7 +38,8 @@ struct ConnectionDiagnosis: Equatable {
     var systemImage: String {
         switch problem {
         case .pairingFile, .pairingRejected, .classicPairingExpired: return "doc.badge.plus"
-        case .classicConnectionUnavailable: return "wifi.slash"
+        case .classicConnectionUnavailable, .classicNetworkUnavailable: return "wifi.slash"
+        case .classicTunnelUnavailable: return "antenna.radiowaves.left.and.right.slash"
         case .invalidAddress: return "network"
         case .deviceLocked: return "lock.fill"
         case .developerMode: return "hammer.fill"
@@ -82,8 +85,12 @@ struct ConnectionDiagnosis: Equatable {
                 return String(localized: "Connect the Loopback VPN, pair this device in Settings, then create a new Lockdown pairing.")
             }
             return String(localized: "Generate and place a new Lockdown pairing file using iloader.")
-        case .classicConnectionUnavailable:
+        case .classicConnectionUnavailable, .classicNetworkUnavailable:
             return String(localized: "Connect to Wi-Fi or enable Personal Hotspot, then try again.")
+        case .classicTunnelUnavailable:
+            return PairingFileStore.hasRemotePairing(at: PairingFileStore.url)
+                ? "Try reconnecting or select RPPairing in Settings."
+                : "Try reconnecting or import an RPPairing file."
         case .deviceLocked:
             return String(localized: "Unlock the target device and try again.")
         case .developerMode:
@@ -151,10 +158,17 @@ enum ConnectionDiagnostics {
 
     static func knownProblem(_ error: NSError) -> ConnectionDiagnosis.Problem? {
         if error.domain == ClassicLockdownConnection.errorDomain {
-            return error.code == ClassicLockdownConnection.rejectedPairingCode ? .classicPairingExpired : .classicConnectionUnavailable
+            switch error.code {
+            case ClassicLockdownConnection.rejectedPairingCode: return .classicPairingExpired
+            case ClassicLockdownConnection.networkUnavailableCode: return .classicNetworkUnavailable
+            default: return .classicConnectionUnavailable
+            }
         }
         if error.domain == ClassicLockdownConnection.socketErrorDomain {
             return .classicConnectionUnavailable
+        }
+        if error.domain == ClassicLockdownConnection.developerTunnelErrorDomain {
+            return .classicTunnelUnavailable
         }
         if error.domain == ClassicLockdownConnection.serviceErrorDomain {
             switch error.code {
@@ -225,9 +239,6 @@ enum ConnectionDiagnostics {
 
     static func connectedNotice(targetIP: String, conditions: NetworkConditions?,
                                 transport: DeviceConnectionContext.Transport = .remotePairing) -> String? {
-        if transport.needsClassicRenewal {
-            return String(localized: "Lockdown pairing expired. Renew it in Settings to connect without the Loopback VPN.")
-        }
         if transport.usesClassicLockdown { return String(localized: "Connected using Lockdown pairing.") }
         guard targetIP == DeviceConnectionContext.defaultTargetIPAddress,
               let conditions, !conditions.wifi, !conditions.cellular else { return nil }

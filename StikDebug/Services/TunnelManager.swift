@@ -41,15 +41,6 @@ final class TunnelManager: ObservableObject {
         }
     }
 
-    func classicPairingNeedsRenewal(configuration: DeviceConnectionContext.Configuration) {
-        runOnMain {
-            guard !self.isStarting, self.isConnected,
-                  self.connectedConfiguration == configuration, configuration == .init() else { return }
-            self.setConnectionNotice(ConnectionDiagnostics.connectedNotice(targetIP: configuration.targetIPAddress,
-                conditions: nil, transport: .remotePairingWithExpiredClassic), persistent: true)
-        }
-    }
-
     func restart() {
         runOnMain {
             self.setConnectionNotice(nil)
@@ -176,7 +167,7 @@ final class TunnelManager: ObservableObject {
             lastDiagnosis = nil
             hasConnectedThisSession = true
             isConnected = true
-            setConnectionNotice(notice, persistent: transport.needsClassicRenewal)
+            setConnectionNotice(notice)
             LogManager.shared.addInfoLog("Tunnel connected successfully")
             MountingProgress.shared.pubMount()
         case .failure(let error):
@@ -203,11 +194,11 @@ final class TunnelManager: ObservableObject {
                     showErrorUI: showErrorUI)
     }
 
-    private func setConnectionNotice(_ notice: String?, persistent: Bool = false) {
+    private func setConnectionNotice(_ notice: String?) {
         noticeDismissal?.cancel()
         noticeDismissal = nil
         connectionNotice = notice
-        guard notice != nil, !persistent else { return }
+        guard notice != nil else { return }
         let dismissal = DispatchWorkItem { [weak self] in
             self?.connectionNotice = nil
         }

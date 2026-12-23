@@ -17,6 +17,7 @@ extension UserDefaults {
         static let defaultScriptNameValue = ""
         static let targetDeviceIP = "TunnelDeviceIP"
         static let remotePairingPort = "TunnelRemotePairingPort"
+        static let pairingMethod = "TunnelPairingMethod"
         static let hasConnectedThroughLoopbackVPN = "hasConnectedThroughLoopbackVPN"
         /// Attaches processes with MallocGuardEdges and MallocScribble.
         static let mallocDebug = "enableMallocDebug"

@@ -473,10 +473,7 @@ final class JITEnableContext {
     }
 
     private func openLocalTunnel(hostname: String, configuration: DeviceConnectionContext.Configuration) throws -> TunnelHandles {
-        var rejectedClassicPairing: NSError?
-        if ClassicLockdownConnection.isSupported,
-           configuration.targetIPAddress == DeviceConnectionContext.defaultTargetIPAddress,
-           PairingFileStore.hasClassicPairing(at: configuration.pairingFileURL) {
+        if configuration.pairingMethod == .lockdown {
             guard configuration == .init() else { throw CancellationError() }
             do {
                 let direct = try ClassicLockdownConnection.createTunnel(pairingFileURL: configuration.pairingFileURL)
@@ -489,16 +486,13 @@ final class JITEnableContext {
             } catch {
                 let failure = error as NSError
                 if failure.domain == ClassicLockdownConnection.errorDomain, failure.code == ClassicLockdownConnection.rejectedPairingCode {
-                    rejectedClassicPairing = failure
+                    TunnelManager.shared.classicPairingRejected(failure, configuration: configuration)
                 }
-                if error is CancellationError ||
-                    !PairingFileStore.hasRemotePairing(at: configuration.pairingFileURL) {
-                    if let rejectedClassicPairing {
-                        TunnelManager.shared.classicPairingRejected(rejectedClassicPairing, configuration: configuration)
-                    }
-                    throw error
-                }
+                throw error
             }
+        }
+        if PairingFileStore.kind(at: configuration.pairingFileURL) == .lockdown {
+            throw ConnectionDiagnostics.annotate(makeError("Lockdown connections require iOS 26.4 or later and the local target device. Import an RPPairing for other connections."), stage: .pairingFile, targetIP: configuration.targetIPAddress)
         }
         var retries = 0
         while true {
@@ -510,10 +504,6 @@ final class JITEnableContext {
                 guard let delay = ConnectionDiagnostics.loopbackRetryDelay(
                     for: error as NSError, targetIP: configuration.targetIPAddress, retries: retries
                 ) else {
-                    if let rejectedClassicPairing {
-                        TunnelManager.shared.classicPairingRejected(rejectedClassicPairing, configuration: configuration)
-                        throw rejectedClassicPairing
-                    }
                     throw error
                 }
                 retries += 1
@@ -523,10 +513,6 @@ final class JITEnableContext {
             guard configuration == .init() else {
                 tunnel.free()
                 throw CancellationError()
-            }
-            if rejectedClassicPairing != nil {
-                tunnel.transport = .remotePairingWithExpiredClassic
-                TunnelManager.shared.classicPairingNeedsRenewal(configuration: configuration)
             }
             return tunnel
         }
@@ -608,23 +594,12 @@ final class JITEnableContext {
             adapter_free(direct.adapter)
             return nil
         } catch {
-            return ClassicLockdownConnection.diagnosticMessage(for: error) ?? "Could not verify the direct Lockdown connection."
+            let detail = ClassicLockdownConnection.diagnosticMessage(for: error) ?? "Could not verify the direct Lockdown connection."
+            if (error as NSError).domain == ClassicLockdownConnection.developerTunnelErrorDomain {
+                return "Lockdown pairing saved and authenticated. \(detail)"
+            }
+            return "Lockdown pairing saved, but direct validation failed. \(detail)"
         }
-    }
-
-    func importClassicPairing(_ pairing: Data, configuration: DeviceConnectionContext.Configuration) throws {
-        guard ClassicLockdownConnection.isSupported,
-              configuration.targetIPAddress == DeviceConnectionContext.defaultTargetIPAddress,
-              PairingFileStore.hasRemotePairing(at: configuration.pairingFileURL) else {
-            throw makeError("A local Remote Pairing file is required. Pair this device first.")
-        }
-        let original = try Data(contentsOf: configuration.pairingFileURL)
-        guard configuration == .init() else { throw CancellationError() }
-        let tunnel = try ClassicLockdownConnection.createTunnel(pairingData: pairing)
-        rsd_handshake_free(tunnel.handshake)
-        adapter_free(tunnel.adapter)
-        guard configuration == .init() else { throw CancellationError() }
-        try PairingFileStore.storeClassicPairing(pairing, original: original, at: configuration.pairingFileURL)
     }
 
     func openLocationTunnel(configuration: DeviceConnectionContext.Configuration)
